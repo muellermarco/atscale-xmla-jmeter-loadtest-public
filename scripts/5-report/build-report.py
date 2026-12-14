@@ -12,6 +12,11 @@ older run, or a .jmx generated before this fix), this falls back to
 timestamp-bucketing each diagnostic record into the stage window it falls in
 (matching thread-group name to stages.csv id) -- a coarser join used only as
 a fallback.
+
+SQL samples (JDBC, PostgreSQL wire protocol) carry no AtScale query id: the
+protocol returns none. They count in latency, throughput and success rate,
+but not in the monitoring coverage SLA, which is measured on XMLA samples only.
+In a plan that mixes XMLA and SQL, the phase breakdown covers the XMLA queries.
 """
 import argparse
 import csv
@@ -34,6 +39,8 @@ DIAG_PATH = RESULTS_DIR / "query-diagnostics.jsonl"
 RUN_WINDOW_PATH = RESULTS_DIR / "run-window.json"
 
 EVENT_NAMES = ["Inbound Query", "Planning", "Outbound", "Result Processing"]
+# generate-jmx.py sampler labels start "Q07 MDX <id> - ...": the language is the second word.
+LABEL_LANGUAGE = re.compile(r"^Q\d+ (MDX|DAX|SQL)\b")
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -61,9 +68,11 @@ def load_jtl_samples() -> list[dict]:
             query_id = (row.get("atscale_query_id") or "").strip()
             if query_id == "NOTFOUND":
                 query_id = ""
+            lang = LABEL_LANGUAGE.match(row.get("label", ""))
             samples.append(
                 {
                     "stage": stage,
+                    "language": lang.group(1) if lang else "",
                     "elapsed": float(row.get("elapsed", 0) or 0),
                     "success": row.get("success", "").lower() == "true",
                     "query_id": query_id,
@@ -313,6 +322,8 @@ def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
     lines.append("# AtScale XMLA Concurrency Test Report\n")
     lines.append("## Overview\n")
     lines.append(f"- **AtScale endpoint:** {meta['xmla_endpoint']}")
+    if meta.get("sql_endpoint"):
+        lines.append(f"- **AtScale SQL endpoint:** {meta['sql_endpoint']}")
     lines.append(f"- **API base:** {meta['api_base']}")
     lines.append(f"- **Model:** {meta.get('model', 'n/a')}")
     lines.append(f"- **Run window:** {meta['start']} -> {meta['end']}")
@@ -856,14 +867,20 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
 
     by_id = {d["queryId"]: d for d in diagnostics if d.get("queryId")}
     matched = [by_id[s["query_id"]] for s in samples if s["query_id"] and s["query_id"] in by_id]
-    monitoring_coverage = (len(matched) / total) if total else 0.0
+    # Only XMLA samples can carry a query id; SQL samples are left out of the coverage.
+    n_sql = sum(1 for s in samples if s.get("language") == "SQL")
+    n_xmla = total - n_sql
+    monitoring_coverage = (len(matched) / n_xmla) if n_xmla else None
     cache_hits = sum(1 for d in matched if cache_hit(d))
     cache_hit_rate = (cache_hits / len(matched)) if matched else None
 
     failures: dict[str, int] = {}
     for s in samples:
         if not s["success"]:
-            key = f"HTTP_{s['response_code']}" if s["response_code"] else (s["response_message"] or "UNKNOWN")
+            if s.get("language") == "SQL":
+                key = f"SQL: {(s['response_message'] or 'UNKNOWN')[:120]}"
+            else:
+                key = f"HTTP_{s['response_code']}" if s["response_code"] else (s["response_message"] or "UNKNOWN")
             failures[key] = failures.get(key, 0) + 1
 
     sla_rows = [
@@ -875,7 +892,9 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
         ("Peak requests in flight", f"{peak_concurrency}", "informational", "INFO"),
         ("Mean requests in flight", f"{mean_in_flight:.1f}", "informational", "INFO"),
         ("Peak active threads (allThreads)", f"{peak_threads}", "informational", "INFO"),
-        ("Monitoring coverage", f"{monitoring_coverage * 100:.2f}%", f">= {sla_min_coverage * 100:.2f}%", "MET" if monitoring_coverage >= sla_min_coverage else "NOT MET"),
+        ("Monitoring coverage (XMLA samples)", fmt_pct(monitoring_coverage), f">= {sla_min_coverage * 100:.2f}%",
+         "INFO" if monitoring_coverage is None else ("MET" if monitoring_coverage >= sla_min_coverage else "NOT MET")),
+        ("SQL samples (no AtScale query id, not in coverage)", f"{n_sql}", "informational", "INFO"),
         ("Cache-hit ratio (known only)", fmt_pct(cache_hit_rate), "informational", "INFO"),
     ]
     overall_pass = all(status == "MET" for _, _, _, status in sla_rows if status not in ("INFO",))
@@ -896,6 +915,8 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
         "cache_hit_rate": cache_hit_rate,
         "cache_hits": cache_hits,
         "matched_count": len(matched),
+        "sql_count": n_sql,
+        "xmla_count": n_xmla,
         "failures": failures,
         "sla_rows": sla_rows,
         "overall_pass": overall_pass,
@@ -952,14 +973,14 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
 <body><div class="viz-root">
 <h1>AtScale semantic layer -- load test</h1>
 <div class="meta">
-Endpoint: <code>{meta.get('xmla_endpoint', 'n/a')}</code><br>
+Endpoint: <code>{meta.get('xmla_endpoint', 'n/a')}</code>{f" &middot; SQL: <code>{meta['sql_endpoint']}</code>" if meta.get('sql_endpoint') else ""}<br>
 Model/catalog: <code>{model}</code> &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')} &middot; Measured span {summary['span_s']:.1f} s<br>
 Pacing: {meta.get('pacing', 'n/a')}
 </div>
 <div class="banner {banner_status}">{banner_status}</div>
 <div class="caveat">Decision applies only to the recorded workload, endpoint, pacing and SLA thresholds below. Review workload provenance (which queries, which catalog/model) before using this for approval.</div>
 <div class="tiles">{tiles_html}</div>
-<p class="stat-line">Successful-only P95: {fmt_ms(summary['p95_success'])} &middot; HTTP attempts: {summary['total']} &middot; Matched to AtScale diagnostics: {summary['matched_count']} / {summary['total']}</p>
+<p class="stat-line">Successful-only P95: {fmt_ms(summary['p95_success'])} &middot; HTTP attempts: {summary['total']} &middot; Matched to AtScale diagnostics: {summary['matched_count']} / {summary['xmla_count']} XMLA &middot; SQL samples: {summary['sql_count']}</p>
 
 <h2>SLA assessment</h2>
 <table class="sla"><tr><th>Metric</th><th>Observed</th><th>Requirement</th><th>Status</th></tr>{sla_rows_html}</table>
@@ -1003,6 +1024,7 @@ def main() -> None:
 
     meta = {
         "xmla_endpoint": _env.mask_xmla(window.get("xmla_endpoint", _env.os.environ.get("XMLA_ENDPOINT", ""))),
+        "sql_endpoint": (window.get("sql_endpoint") or "").split("?")[0],
         "api_base": _env.os.environ.get("ATSCALE_API_BASE", ""),
         "model": _env.os.environ.get("ATSCALE_SCHEMA", ""),
         "start": window.get("start", "n/a"),

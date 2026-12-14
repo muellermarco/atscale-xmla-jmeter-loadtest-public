@@ -151,6 +151,10 @@ def main() -> None:
     out.write_text(json.dumps(col, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     n = sum(len(f["item"]) for f in col["item"])
     print(f"{n} requests -> {out}")
+    n_sql = jmx.read_text(encoding="utf-8").count("<JDBCSampler ")
+    if n_sql:
+        print(f"Skipped {n_sql} SQL quer{'y' if n_sql == 1 else 'ies'}: Postman sends HTTP only. "
+              "Run SQL queries with a PostgreSQL client on SQL_ENDPOINT.")
 
 
 if __name__ == "__main__":

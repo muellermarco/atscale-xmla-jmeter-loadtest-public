@@ -7,7 +7,7 @@
 
 # AtScale XMLA concurrency test
 
-Load test your AtScale semantic layer with the MDX and DAX queries your users really send. The scripts take the queries from the AtScale query log, replay them with 1 to 100 concurrent users on the XMLA endpoint through Apache JMeter, and join the client timings with AtScale's own per-query breakdown in one report. You see at which user count response times go up, and whether the AtScale engine or the data warehouse causes it.
+Load test your AtScale semantic layer with the MDX, DAX and SQL queries your users really send. The scripts take the queries from the AtScale query log, replay them with 1 to 100 concurrent users through Apache JMeter (MDX and DAX on the XMLA endpoint, SQL on the PostgreSQL wire protocol endpoint), and join the client timings with AtScale's own per-query breakdown in one report. You see at which user count response times go up, and whether the AtScale engine or the data warehouse causes it.
 
 AtScale provides this repository as sample code, as is, without warranty or support. Read the [disclaimer](#disclaimer) before you use it.
 
@@ -55,13 +55,16 @@ You run the export, steps 0 and 1 once per query set. After that, one command pe
 
 A query set is one collection of queries with its own name, for example `Internet_Sales_20261209`. Each pipeline folder has one subfolder per set (`queries/1-extracted/<set>/`, `queries/2-converted/<set>/`, `queries/3-ready/jmeter/<set>/`), so a new export does not change older sets. The scripts use the set in `QUERY_SET` in `config/.env`. The `--set` option overrides it.
 
+A query set can mix languages. MDX and DAX queries come from XMLA clients such as Excel and Power BI. SQL queries come from clients that connect to AtScale as a PostgreSQL database (the PostgreSQL wire protocol endpoint, also called PGWire). In the plan, each SQL query runs on `SQL_ENDPOINT` over JDBC, each MDX or DAX query on `XMLA_ENDPOINT`.
+
 By default every virtual user sends every query of the set once, in a fixed order, with a 750 ms pause before each query. One new user starts every second. This is the pacing of the TPC-DS benchmark plan that AtScale uses, and it measures capacity: how the platform behaves with N queries in flight. To measure what N real users experience, use think time instead (see [Pacing](#pacing)).
 
 ## Requirements
 
 | Component | Version | Note |
 |---|---|---|
-| AtScale | Container (Kubernetes) installation | Needs the Container API (`/v1/query`) and the XMLA endpoint |
+| AtScale | Container (Kubernetes) installation | Needs the Container API (`/v1/query`), and the XMLA endpoint or the PostgreSQL wire protocol endpoint (for SQL) |
+| PostgreSQL JDBC driver | 42.7.15 | Only for SQL queries. Bundled in `vendor/jdbc/` for every OS |
 | Java | 11 or later | Needed by JMeter. Windows: bundled, see below |
 | Apache JMeter | 5.6 or later | Tested with 5.6.3. Windows: bundled, see below. No plugins needed |
 | Python | 3.10 or later | Standard library only, no `pip install` |
@@ -135,7 +138,10 @@ On Windows, with your own Java and JMeter:
 | `ATSCALE_API_TOKEN` | Export, diagnostics, discovery | Your API token, see below |
 | `ATSCALE_ENGINE_USER` | Export | The user the export acts as. Give this user only the role `queries_view` |
 | `ATSCALE_ENGINE_CRED` | Export | Secret of the Keycloak client `atscale-engine`, see [Get the engine client secret](#get-the-engine-client-secret) |
-| `XMLA_ENDPOINT` | Run | `https://<your-atscale-host>/engine/xmla/<xmla-token>` |
+| `XMLA_ENDPOINT` | Run (MDX, DAX) | `https://<your-atscale-host>/engine/xmla/<xmla-token>` |
+| `SQL_ENDPOINT` | Run (SQL) | `jdbc:postgresql://<your-atscale-host>:15432/atscale_catalogs`, see [Set up the SQL connection](#set-up-the-sql-connection) |
+| `SQL_USER` | Run (SQL) | The AtScale user the SQL queries run as |
+| `SQL_PAT` | Run (SQL) | The access token of `SQL_USER`, used as the password |
 | `ATSCALE_SCHEMA` | Convert, run | The catalog name that contains the model |
 | `ATSCALE_TABLE` | Export, run | The model name |
 | `ATSCALE_MODEL_LABEL` | Export (optional) | The model label, if the query log shows the label and not the name |
@@ -153,6 +159,18 @@ In AtScale, click the profile icon (top right). The panel has an `API Token` sec
 
 The test queries run as the user who created the XMLA token, with that user's security. A wrong or expired XMLA token gives HTTP 404 on every request. To rotate a token, use `Revoke token` in the same panel.
 
+### Set up the SQL connection
+
+You need this only if the query set has SQL queries. The plans connect to the PostgreSQL wire protocol endpoint of AtScale with the PostgreSQL JDBC driver in `vendor/jdbc/`.
+
+1. Set `SQL_ENDPOINT` to the JDBC URL of the endpoint, for example `jdbc:postgresql://<your-atscale-host>:15432/atscale_catalogs`.
+2. Set `SQL_USER` to the AtScale user that the SQL queries run as.
+3. Set `SQL_PAT` to the access token of that user.
+
+The queries run with the security of `SQL_USER`. Each virtual user opens its own connection, as each BI client does. The run scripts give the three values to JMeter in a temporary file, which they delete after the run, so the token does not show in the process list.
+
+Over this endpoint, AtScale shows each catalog as a schema and each model as a table. A SQL query reads from `"<catalog>"."<model>"`, for example `"Sales Insights - SF"."Internet Sales"`. The plans replace these two names with `ATSCALE_SCHEMA` and `ATSCALE_TABLE` at run time, as they do for MDX and DAX.
+
 ### Find the catalog and model names
 
 Run the discovery script (add `--insecure` if the instance uses a self-signed certificate):
@@ -169,9 +187,11 @@ Use the catalog name, not the GUID, in `ATSCALE_SCHEMA`. XMLA knows catalogs by 
 
 ## Export the queries
 
-`scripts/1-setup/export-queries.py` builds the query set from the AtScale query log. It keeps the successful user queries of one model in a time window, takes the inbound MDX and DAX text, groups identical statements, and sets `weight` to the number of times each statement ran.
+`scripts/1-setup/export-queries.py` builds the query set from the AtScale query log. It keeps the successful user queries of one model in a time window, takes the inbound MDX, DAX and SQL text, groups identical statements, and sets `weight` to the number of times each statement ran.
 
-The public query APIs log only the outbound SQL, not the inbound MDX and DAX text. The script therefore reads the text from the internal API behind the AtScale Queries screen. This API is not documented and can change between AtScale versions. It needs a token from Keycloak, which the script gets with the `ATSCALE_ENGINE_USER` and `ATSCALE_ENGINE_CRED` values.
+The script recognises inbound SQL by the language in the query log, or by a statement that starts with `SELECT` or `WITH` and has no MDX keywords. It drops the catalog lookups that BI tools send over the PostgreSQL wire protocol (`pg_catalog`, `information_schema`, `SET`, `SHOW`), because they do not read the model.
+
+The public query APIs log only the outbound SQL, not the inbound query text. The script therefore reads the text from the internal API behind the AtScale Queries screen. This API is not documented and can change between AtScale versions. It needs a token from Keycloak, which the script gets with the `ATSCALE_ENGINE_USER` and `ATSCALE_ENGINE_CRED` values.
 
 1. In `config/.env`, fill in `ATSCALE_API_BASE`, `ATSCALE_API_TOKEN` and `ATSCALE_TABLE`.
 2. In `config/.env`, fill in `ATSCALE_ENGINE_USER` and `ATSCALE_ENGINE_CRED`.
@@ -196,7 +216,7 @@ Useful options:
 | `--set <name>` | Choose the set name |
 | `--replace` | Overwrite a set that already has an export |
 | `--start`, `--end` | Fixed window, ISO time in UTC |
-| `--language MDX` or `DAX` | Only one language |
+| `--language SQL` | Only some languages: `MDX`, `DAX`, `SQL` or a list such as `MDX,DAX`. Default `ALL` |
 | `--top N` | Keep the N most frequent statements |
 | `--min-count 2` | Drop statements that ran only once |
 | `--format csv` | Write CSV instead of JSON |
@@ -230,9 +250,9 @@ macOS and Linux commands come first. The Windows commands use `python` instead o
 
 Caution: a load test sends many queries to your data warehouse. Each query that misses the AtScale aggregates costs warehouse compute. Agree on the test window with the owners of the AtScale instance and the warehouse, and start with the smallest plan.
 
-### Step 0: Convert the queries into XMLA requests
+### Step 0: Convert the queries into requests
 
-This step turns the export of one query set into one XMLA `Execute` request (an `.xml` file) and one `.meta.json` file per query, in `queries/2-converted/<set>/`.
+This step turns the export of one query set into one request file and one `.meta.json` file per query, in `queries/2-converted/<set>/`. An MDX or DAX query becomes an XMLA `Execute` request (an `.xml` file). A SQL query becomes a `.sql` file with the statement as it is.
 
 1. Check that `ATSCALE_SCHEMA` in `config/.env` names the catalog that contains the model. Every request gets this catalog.
 2. Run the conversion:
@@ -241,13 +261,13 @@ This step turns the export of one query set into one XMLA `Execute` request (an 
    ```
    Windows: `python scripts\2-convert\convert-queries.py from-json --source atscale-query-log --replace`
 
-   Result: one `.xml` and one `.meta.json` file per query in `queries/2-converted/<set>/`.
+   Result: one `.xml` or `.sql` file and one `.meta.json` file per query in `queries/2-converted/<set>/`.
 
 Without file names, the script reads every export in `queries/1-extracted/<set>/`. For a CSV export, use `from-csv`. If the folder already has requests, the script stops: `--replace` empties it first, `--append` adds to it. To replay the set on a copy of the model with another name, add `--model-override <model-name>` (see [Query file format](#query-file-format)).
 
 ### Step 1: Generate the JMeter plans
 
-This step writes one JMeter plan per scale into `queries/3-ready/jmeter/<set>/`. Each plan has one request per query.
+This step writes one JMeter plan per scale into `queries/3-ready/jmeter/<set>/`. Each plan has one request per query: an HTTP request for MDX and DAX, a JDBC request for SQL. A plan with SQL queries also has one JDBC connection configuration for `SQL_ENDPOINT`.
 
 1. Run the generator:
    ```bash
@@ -264,6 +284,8 @@ To add a scale, add a row with a new `stage` id and a `plan_file` to the stages 
 ### Step 2: Run one plan
 
 Each run sends the plan with JMeter in non-GUI mode. When JMeter ends, the run script does steps 3 to 5 by itself and prints the main numbers: samples, errors, median, P95, slowest request, throughput and the SLA result.
+
+The run script needs only the settings of the requests in the plan: `XMLA_ENDPOINT` for MDX and DAX, `SQL_ENDPOINT`, `SQL_USER` and `SQL_PAT` for SQL. It stops with a message if one is missing.
 
 Run one plan per run, smallest scale first. Replace `<set>` with your query set.
 
@@ -339,7 +361,7 @@ The burst plan starts all 100 users within 3 seconds. It tests many dashboards t
 
 #### Cache and aggregate switches
 
-Every plan sends three AtScale XMLA properties with each request. You choose them with a mode after the plan name:
+Every plan sends three AtScale XMLA properties with each MDX and DAX request. Before each SQL request, it sends two session settings on the same connection: `set use_local_cache` and `set create_aggregates`, as the AtScale TPC-DS benchmark plan does over JDBC. You choose the values with a mode after the plan name:
 
 | Mode | Query cache and aggregate cache | Use aggregates | Build new aggregates | Use it to measure |
 |---|---|---|---|---|
@@ -364,7 +386,17 @@ Every plan sends three AtScale XMLA properties with each request. You choose the
   scripts\4-run\windows\run-test.bat queries\3-ready\jmeter\<set>\loadtest-100u-burst.jmx 8 noaggs
   ```
 
-Caution: `noaggs` sends every query to the warehouse tables. This mode costs the most warehouse compute.
+Caution: `noaggs` sends every MDX and DAX query to the warehouse tables. This mode costs the most warehouse compute.
+
+For SQL requests the switches work like this:
+
+| Mode | `use_local_cache` | `create_aggregates` | Note |
+|---|---|---|---|
+| `cache` | `true` | `true` | |
+| `nocache` | `false` | `true` | |
+| `noaggs` | `false` | `false` | SQL has no setting to stop the use of existing aggregates, so SQL queries still use them |
+
+These settings come from the AtScale JDBC endpoint of the TPC-DS plan. They are not yet confirmed on the PostgreSQL wire protocol endpoint. If AtScale rejects a setting, the SQL query still runs, and the run script prints a warning with the number of failed settings (details in `jmeter.log`).
 
 The mode and the ramp-up number can come in any order. The report shows the cache hit rate that AtScale measured, so you can check that a switch had an effect.
 
@@ -415,7 +447,7 @@ Open `executive-summary.html` in the archive folder of the run first.
 | `summary.json` | Per-stage rows for your own analysis |
 | `run-info.json` | Plan, run window, catalog, model, mode and main numbers |
 
-The default SLA is 99 % successful requests, P95 under 5 s, P99 under 10 s, at least 10 successful queries per second, and at least 90 % of the requests matched to AtScale diagnostics. Change the thresholds with `--sla-success-rate`, `--sla-p95-ms`, `--sla-p99-ms`, `--sla-min-qps` and `--sla-min-coverage` of `scripts/5-report/build-report.py`.
+The default SLA is 99 % successful requests, P95 under 5 s, P99 under 10 s, at least 10 successful queries per second, and at least 90 % of the MDX and DAX requests matched to AtScale diagnostics. Change the thresholds with `--sla-success-rate`, `--sla-p95-ms`, `--sla-p99-ms`, `--sla-min-qps` and `--sla-min-coverage` of `scripts/5-report/build-report.py`.
 
 ### Find the bottleneck
 
@@ -448,7 +480,7 @@ If you do not use the export script, deliver the queries as a JSON or CSV file w
 |---|---|---|
 | `id` | yes | Unique id of the query |
 | `sql` | yes | The statement text, MDX or DAX |
-| `language` | yes | `MDX` or `DAX` |
+| `language` | yes | `MDX`, `DAX` or `SQL` |
 | `catalogId` | yes | Catalog GUID. Stored in `.meta.json` only, not sent to XMLA |
 | `modelId` | yes | Model GUID. Stored in `.meta.json` only |
 | `modelName` | yes | Model name |
@@ -463,13 +495,13 @@ python3 scripts/2-convert/convert-queries.py from-json --source customer-file
 python3 scripts/2-convert/convert-queries.py from-csv --source customer-file
 ```
 
-The catalog of every request comes from `ATSCALE_SCHEMA` in `config/.env` (or `--xmla-catalog`), not from `catalogId`. The model name comes from the statement: MDX has it in `FROM [<model>]`, and for DAX the script puts `modelName` into the `<Cube>` property. To replay the set on a copy of the model with another name, add `--model-override <model-name>`. The script then changes both places and keeps the original name in `.meta.json`. It does not rename dimensions or measures, so a query that uses objects the copy does not have fails at run time.
+The catalog of every request comes from `ATSCALE_SCHEMA` in `config/.env` (or `--xmla-catalog`), not from `catalogId`. The model name comes from the statement: MDX has it in `FROM [<model>]`, SQL in `"<catalog>"."<model>"`, and for DAX the script puts `modelName` into the `<Cube>` property. To replay the set on a copy of the model with another name, add `--model-override <model-name>`. The script then changes the model name in all three languages and keeps the original name in `.meta.json`. It does not rename dimensions or measures, so a query that uses objects the copy does not have fails at run time.
 
 The query files, the converted requests, the plans and the Postman collection can contain real filter values from your production data. This repository's `.gitignore` keeps them out of git. In your private copy, commit them only if your data policy allows it.
 
 ## Run single queries in Postman
 
-`scripts/3-generate/generate-postman.py` writes a Postman collection with every query of a plan as one request, in the same order as the JMeter plan. Each request asserts HTTP 200 and no SOAP fault, and logs the AtScale `queryId` to the console.
+`scripts/3-generate/generate-postman.py` writes a Postman collection with every MDX and DAX query of a plan as one request, in the same order as the JMeter plan. Postman sends only HTTP, so the script skips SQL queries and says how many it skipped. Each request asserts HTTP 200 and no SOAP fault, and logs the AtScale `queryId` to the console.
 
 1. Generate the collection after step 1:
    ```bash
@@ -546,6 +578,11 @@ Other generator options:
 
 The XMLA response carries the AtScale query id in its SOAP header. JMeter stores it in the `atscale_query_id` column of `results.jtl`, and the script uses it to match each request to its AtScale record. Runs without this column are matched by time window instead, which is less exact.
 
+The PostgreSQL wire protocol returns no AtScale query id, so SQL requests cannot be matched one by one:
+- In a plan with only SQL queries, the report matches the AtScale records to the stages by time window.
+- In a plan that mixes MDX or DAX with SQL, the report matches only the MDX and DAX requests, so the phase breakdown covers only those.
+- In both cases, the monitoring coverage SLA counts only MDX and DAX requests. The executive summary lists the number of SQL requests.
+
 To fetch the diagnostics alone, give the stages file of the plan you ran:
 
 ```bash
@@ -568,10 +605,10 @@ scripts/3-generate/              generate-jmx.py (step 1), add-cache-flags.py, g
 scripts/4-run/mac/               run-test.sh, open-in-gui.sh (step 2)
 scripts/4-run/windows/           run-test.bat, open-in-gui.bat, run-test-with-bodies.bat (step 2)
 scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-diagnostics.py, build-report.py, baseline-query-volume.py
-scripts/lib/                     shared .env and query set helpers
+scripts/lib/                     shared .env and query set helpers, sql_properties.py (SQL settings for JMeter)
 scripts/new-customer-repo.sh     creates your private copy on GitHub
 examples/                        example input and output of each step (see examples/README.md)
-vendor/                          Java and JMeter for Windows (see vendor/README.md)
+vendor/                          Java and JMeter for Windows, PostgreSQL JDBC driver for every OS (see vendor/README.md)
 results/                         the latest run (not committed)
 results-archive/                 one folder per run (not committed in this repository)
 engine-settings.txt              AtScale engine settings of our reference runs

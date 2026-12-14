@@ -8,15 +8,13 @@ rem please report it rather than assume it's confirmed working.
 rem
 rem Usage: scripts\4-run\windows\run-test.bat [path\to\plan.jmx] [ramp-seconds] [mode]
 rem        mode: cache (default), nocache or noaggs, see below
+rem A plan with SQL queries (JDBC samplers) also needs SQL_ENDPOINT, SQL_USER and
+rem SQL_PAT in config\.env and the PostgreSQL JDBC driver in vendor\jdbc\. They go
+rem to JMeter in a temporary properties file, not on the command line.
 
 cd /d "%~dp0..\..\.."
 
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('XMLA_ENDPOINT',''))"') do set "XMLA_ENDPOINT=%%i"
-
-if "%XMLA_ENDPOINT%"=="" (
-  echo Set XMLA_ENDPOINT in config\.env
-  exit /b 1
-)
 
 rem CatalogName/ModelName only matter to inline-mode plans (${CatalogName}/
 rem ${ModelName} in the envelope); other plans ignore them. Skipped if empty
@@ -25,6 +23,7 @@ set "EXTRA="
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_SCHEMA',''))"') do set "ATSCALE_SCHEMA=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_TABLE',''))"') do set "ATSCALE_TABLE=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('QUERY_SET',''))"') do set "QUERY_SET=%%i"
+for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('SQL_ENDPOINT','').split('?')[0])"') do set "SQL_ENDPOINT=%%i"
 if not "%ATSCALE_SCHEMA%"=="" set "EXTRA=%EXTRA% -JCatalogName="%ATSCALE_SCHEMA%""
 if not "%ATSCALE_TABLE%"=="" set "EXTRA=%EXTRA% -JModelName="%ATSCALE_TABLE%""
 
@@ -75,6 +74,24 @@ if not exist "%JMX%" (
   exit /b 1
 )
 
+rem Each endpoint is needed only when the plan has requests for it.
+set "HAS_XMLA=0"
+set "HAS_SQL=0"
+findstr /c:"<HTTPSamplerProxy " "%JMX%" >nul && set "HAS_XMLA=1"
+findstr /c:"<JDBCSampler " "%JMX%" >nul && set "HAS_SQL=1"
+if "%HAS_XMLA%"=="1" if "%XMLA_ENDPOINT%"=="" echo Set XMLA_ENDPOINT in config\.env& exit /b 1
+
+set "SQL_PROPS="
+set "JDBC_JAR="
+if "%HAS_SQL%"=="0" goto sql_done
+for %%f in (vendor\jdbc\postgresql-*.jar) do set "JDBC_JAR=%CD%\%%f"
+if "%JDBC_JAR%"=="" echo No PostgreSQL JDBC driver in vendor\jdbc\ (see vendor\README.md).& exit /b 1
+set "SQL_PROPS=%TEMP%\atscale-sql-%RANDOM%%RANDOM%.properties"
+python scripts\lib\sql_properties.py "%SQL_PROPS%"
+if errorlevel 1 exit /b 1
+set "EXTRA=%EXTRA% -Juser.classpath="%JDBC_JAR%" -q "%SQL_PROPS%""
+:sql_done
+
 rem NOTE: do not name this JMETER_BIN -- jmeter.bat itself reads an env var of
 rem that exact name (expected to be its own bin\ directory, trailing slash)
 rem to build "%JMETER_BIN%ApacheJMeter.jar". Reusing the name here for the
@@ -103,11 +120,16 @@ if exist results\jmeter-dashboard rmdir /s /q results\jmeter-dashboard
 
 for /f "delims=" %%i in ('python -c "import time; print(time.strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', time.gmtime()))"') do set "START=%%i"
 
-call "%JMETER_CMD%" -n -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%EXTRA% -Jsample_variables=atscale_query_id -l results\results.jtl -e -o results\jmeter-dashboard\
+rem No URL column in results.jtl: the XMLA URL carries the access token.
+call "%JMETER_CMD%" -n -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%EXTRA% -Jsample_variables=atscale_query_id -Jjmeter.save.saveservice.url=false -l results\results.jtl -e -o results\jmeter-dashboard\
+if not "%SQL_PROPS%"=="" del /q "%SQL_PROPS%"
+rem A failed SQL session setting is only a WARN line in jmeter.log: say so here.
+if "%HAS_SQL%"=="1" findstr /c:"SQL Problem in SQL session" jmeter.log >nul 2>&1 && echo WARNING: SQL session settings failed, see jmeter.log. The cache mode "%CACHE_MODE%" may not have reached the SQL queries.
 
 for /f "delims=" %%i in ('python -c "import time; print(time.strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', time.gmtime()))"') do set "END=%%i"
 
-python -c "import json, os; json.dump({'start': os.environ['START'], 'end': os.environ['END'], 'xmla_endpoint': __import__('re').sub(r'/xmla/[^/?#]+', '/xmla/<token>', os.environ['XMLA_ENDPOINT']), 'plan': os.environ['JMX'].replace(chr(92), '/')}, open('results/run-window.json', 'w'), indent=2)"
+rem The XMLA token is masked; the SQL endpoint is stored without its query string.
+python -c "import json, os, re; e = os.environ; info = {'start': e['START'], 'end': e['END'], 'xmla_endpoint': re.sub(r'/xmla/[^/?#]+', '/xmla/<token>', e.get('XMLA_ENDPOINT', '')), 'plan': e['JMX'].replace(chr(92), '/')}; info.update({'sql_endpoint': e.get('SQL_ENDPOINT', '').split('?')[0]} if e.get('HAS_SQL') == '1' else {}); json.dump(info, open('results/run-window.json', 'w'), indent=2)"
 
 echo Run window: %START% -^> %END% (results\run-window.json)
 

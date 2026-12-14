@@ -11,15 +11,14 @@ rem Tree. Do NOT load-test from the GUI (use run-test.bat) and do NOT save
 rem from it -- the plans are generate-jmx.py output and a GUI save rewrites
 rem the file (drops defaults, changes prop types, CRLF in the SOAP bodies).
 rem
+rem A plan with SQL queries also gets the PostgreSQL JDBC driver and SQL_ENDPOINT,
+rem SQL_USER and SQL_PAT (in a temporary properties file, deleted when JMeter exits).
+rem
 rem Usage: scripts\4-run\windows\open-in-gui.bat [path\to\plan.jmx]
 
 cd /d "%~dp0..\..\.."
 
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('XMLA_ENDPOINT',''))"') do set "XMLA_ENDPOINT=%%i"
-if "%XMLA_ENDPOINT%"=="" (
-  echo Set XMLA_ENDPOINT in config\.env
-  exit /b 1
-)
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_SCHEMA',''))"') do set "ATSCALE_SCHEMA=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_TABLE',''))"') do set "ATSCALE_TABLE=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('QUERY_SET',''))"') do set "QUERY_SET=%%i"
@@ -33,6 +32,23 @@ if not exist "%JMX%" (
   echo No test plan at %JMX%
   exit /b 1
 )
+
+set "HAS_XMLA=0"
+set "HAS_SQL=0"
+findstr /c:"<HTTPSamplerProxy " "%JMX%" >nul && set "HAS_XMLA=1"
+findstr /c:"<JDBCSampler " "%JMX%" >nul && set "HAS_SQL=1"
+if "%HAS_XMLA%"=="1" if "%XMLA_ENDPOINT%"=="" echo Set XMLA_ENDPOINT in config\.env& exit /b 1
+
+set "SQL_PROPS="
+set "JDBC_JAR="
+if "%HAS_SQL%"=="0" goto sql_done
+for %%f in (vendor\jdbc\postgresql-*.jar) do set "JDBC_JAR=%CD%\%%f"
+if "%JDBC_JAR%"=="" echo No PostgreSQL JDBC driver in vendor\jdbc\ (see vendor\README.md).& exit /b 1
+set "SQL_PROPS=%TEMP%\atscale-sql-%RANDOM%%RANDOM%.properties"
+python scripts\lib\sql_properties.py "%SQL_PROPS%"
+if errorlevel 1 exit /b 1
+set "EXTRA=%EXTRA% -Juser.classpath="%JDBC_JAR%" -q "%SQL_PROPS%""
+:sql_done
 
 rem Same bundled JRE + JMeter as run-test.bat (see the JMETER_BIN note there).
 set "JMETER_CMD=%~dp0..\..\..\vendor\apache-jmeter-5.6.3\bin\jmeter.bat"
@@ -53,3 +69,4 @@ rem directory name, or volume label syntax is incorrect" / "Not enough memory
 rem resources are available to process this command" (seen 2026-09-22 on
 rem Windows). Same invocation shape as run-test.bat, which works.
 call "%JMETER_CMD%" -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%EXTRA% -Jsample_variables=atscale_query_id
+if not "%SQL_PROPS%"=="" del /q "%SQL_PROPS%"

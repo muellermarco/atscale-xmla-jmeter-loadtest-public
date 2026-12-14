@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Convert a delivered query set (CSV or JSON) into replayable XMLA SOAP
-Execute envelopes in queries/2-converted/<set>/.
+"""Convert a delivered query set (CSV or JSON) into replayable requests in
+queries/2-converted/<set>/: one XMLA SOAP Execute envelope (.xml) per MDX or
+DAX query, one plain statement file (.sql) per SQL query. SQL queries run on
+the AtScale PostgreSQL wire protocol endpoint (SQL_ENDPOINT), not on XMLA.
+Each request gets a .meta.json with its weight, language and source.
 
 Neither the Query Data nor the Query Monitor Data API returns the original
 inbound MDX/DAX statement (confirmed live -- see README's "Why phase
 breakdown" section), so the query set has to be delivered as data: a file
 with one row/record per query, built from whatever your organization's own
 query-log/monitoring source is. See the README's "Input data" section for
-the exact CSV and JSON schemas this script accepts.
+the exact CSV and JSON schemas this script accepts. `language` is MDX, DAX
+or SQL.
 
 Usage:
     scripts/2-convert/convert-queries.py from-json --set Internet_Sales_20261209
@@ -49,11 +53,15 @@ REQUIRED_FIELDS = ["id", "sql", "language", "catalogId", "modelId", "modelName",
 OPTIONAL_FIELDS = ["queryKind", "source"]
 
 
-def _write_envelope(body: str, *, out_dir: Path, model: str, source_client: str, weight: int, name_hint: str, extra_meta: dict) -> Path:
+LANGUAGES = ("MDX", "DAX", "SQL")
+REQUEST_SUFFIXES = (".xml", ".sql")
+
+
+def _write_envelope(body: str, *, out_dir: Path, model: str, source_client: str, weight: int, name_hint: str, extra_meta: dict, suffix: str = ".xml") -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     qid = (name_hint or uuid.uuid4().hex)[:8]
-    xml_path = out_dir / f"{stamp}_{qid}.xml"
+    xml_path = out_dir / f"{stamp}_{qid}{suffix}"
     meta_path = out_dir / f"{stamp}_{qid}.meta.json"
     xml_path.write_text(body)
     meta = {
@@ -122,6 +130,15 @@ def _retarget_mdx(statement: str, source_model: str, target_model: str) -> str:
     return re.sub(rf"FROM\s*\[{re.escape(source_model)}\]", f"FROM [{target_model}]", statement, flags=re.I)
 
 
+def _retarget_sql(statement: str, source_model: str, target_model: str) -> str:
+    """Point a SQL statement at target_model. Over the PostgreSQL wire protocol
+    a model is a table, written as a quoted identifier ("Internet Sales"), so
+    every quoted occurrence of the source model name is replaced. Column names
+    are left as delivered, like _retarget_mdx."""
+    quoted = '"' + target_model.replace('"', '""') + '"'
+    return re.sub(r'"' + re.escape(source_model.replace('"', '""')) + r'"', lambda _m: quoted, statement)
+
+
 def _import_records(records: list[dict], *, out_dir: Path, source_client: str, source_file: str, xmla_catalog: str, model_override: str | None = None) -> int:
     """Shared conversion logic for both from-json and from-csv -- both
     formats normalize to the same list-of-dicts shape before reaching here.
@@ -133,11 +150,18 @@ def _import_records(records: list[dict], *, out_dir: Path, source_client: str, s
             print(f"skip record {rec.get('id', '?')}: missing required field(s) {missing}", file=sys.stderr)
             continue
 
-        language = rec["language"].upper()
+        language = rec["language"].strip().upper()
+        if language not in LANGUAGES:
+            print(f"skip record {rec['id']}: language {rec['language']!r} is not one of {', '.join(LANGUAGES)}", file=sys.stderr)
+            continue
         statement = rec["sql"]
         model = model_override or rec["modelName"]
+        suffix = ".xml"
         if language == "DAX":
             body = _dax_envelope(statement, xmla_catalog, model)
+        elif language == "SQL":
+            body = _retarget_sql(statement, rec["modelName"], model_override) if model_override else statement
+            suffix = ".sql"
         else:
             if model_override:
                 statement = _retarget_mdx(statement, rec["modelName"], model_override)
@@ -149,6 +173,7 @@ def _import_records(records: list[dict], *, out_dir: Path, source_client: str, s
             source_client=source_client,
             weight=int(rec["weight"]),
             name_hint=rec["id"],
+            suffix=suffix,
             extra_meta={
                 "source_id": rec["id"],
                 "source_model": rec["modelName"],
@@ -157,16 +182,17 @@ def _import_records(records: list[dict], *, out_dir: Path, source_client: str, s
                 "model_id": rec["modelId"],
                 "xmla_catalog": xmla_catalog,
                 "query_kind": rec.get("queryKind", ""),
-                # Cube property confirmed live 2026-09-19 (see _dax_envelope) --
-                # both languages' envelopes are verified now.
-                "envelope_verified": True,
+                # MDX and DAX envelopes: confirmed live 2026-09-19 (see
+                # _dax_envelope). SQL replay over the PostgreSQL wire protocol
+                # is not yet confirmed against a live instance.
+                "envelope_verified": language != "SQL",
                 "source_field": rec.get("source", ""),
                 "source_file": source_file,
             },
         )
         print(f"converted {path.name} ({language})")
         count += 1
-    print(f"\n{count} envelope(s) written to {out_dir} from {source_file}")
+    print(f"\n{count} request(s) written to {out_dir} from {source_file}")
     return count
 
 
@@ -192,7 +218,7 @@ def input_files(given: list[Path], fmt: str, qs: _paths.QuerySet) -> list[Path]:
 
 def prepare_out_dir(out_dir: Path, *, replace: bool, append: bool) -> None:
     """Stop on a non-empty set folder unless --replace (empty it) or --append."""
-    existing = sorted(out_dir.glob("*.xml")) + sorted(out_dir.glob("*.meta.json"))
+    existing = sorted(f for suffix in (*REQUEST_SUFFIXES, ".meta.json") for f in out_dir.glob(f"*{suffix}"))
     if not existing:
         return
     if replace:
@@ -212,7 +238,7 @@ def main() -> None:
     p_json.add_argument("files", type=Path, nargs="*", help="export file(s); default: every *.json in queries/1-extracted/<set>/ except set.json")
     p_json.add_argument("--source", default="delivered-json", help="source_client label recorded in each .meta.json")
     p_json.add_argument("--xmla-catalog", default=None, help="Override the XMLA Catalog property (default: ATSCALE_SCHEMA from config/.env)")
-    p_json.add_argument("--model-override", default=None, metavar="MODEL", help="Retarget every query at this cube/model instead of the record's modelName: rewrites the MDX FROM [..] clause and the DAX <Cube> property. For replaying a delivered set against a differently named model, e.g. a dev copy; dimension/measure names are NOT translated.")
+    p_json.add_argument("--model-override", default=None, metavar="MODEL", help="Retarget every query at this cube/model instead of the record's modelName: rewrites the MDX FROM [..] clause, the DAX <Cube> property and the quoted model name in SQL. For replaying a delivered set against a differently named model, e.g. a dev copy; dimension/measure names are NOT translated.")
 
     p_csv = sub.add_parser("from-csv", help="Convert a query-export CSV file")
     p_csv.add_argument("files", type=Path, nargs="*", help="export file(s); default: every *.csv in queries/1-extracted/<set>/")
@@ -240,7 +266,7 @@ def main() -> None:
     xmla_catalog = args.xmla_catalog or _env.require("ATSCALE_SCHEMA")
 
     if args.model_override:
-        print(f"Retargeting every query at model/cube {args.model_override!r} (MDX FROM clause + DAX Cube property)")
+        print(f"Retargeting every query at model/cube {args.model_override!r} (MDX FROM clause, DAX Cube property, quoted model name in SQL)")
     fmt = "json" if args.cmd == "from-json" else "csv"
     files = input_files(args.files, fmt, qs)
     prepare_out_dir(qs.converted, replace=args.replace, append=args.append)
@@ -248,7 +274,7 @@ def main() -> None:
     for path in files:
         total += _import_records(read_records(path, fmt), out_dir=qs.converted, source_client=args.source,
                                  source_file=path.name, xmla_catalog=xmla_catalog, model_override=args.model_override)
-    print(f"Set {qs.name}: {total} envelope(s) from {len(files)} file(s) -> {qs.converted}")
+    print(f"Set {qs.name}: {total} request(s) from {len(files)} file(s) -> {qs.converted}")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Export the inbound MDX/DAX of one AtScale model from the query log, as the
-delivered query set that scripts/2-convert/convert-queries.py reads.
+"""Export the inbound MDX, DAX and SQL of one AtScale model from the query
+log, as the delivered query set that scripts/2-convert/convert-queries.py reads.
 
 Purpose
     Pull successful user queries for a time window, keep the inbound
-    statement text (MDX and DAX, never the outbound warehouse SQL), group
-    identical statements and write one record per distinct statement with
-    `weight` = how often it ran in the window.
+    statement text, group identical statements and write one record per
+    distinct statement with `weight` = how often it ran in the window.
+    Inbound languages: MDX and DAX (XMLA clients such as Excel and Power BI)
+    and SQL (clients on the AtScale PostgreSQL wire protocol endpoint).
+    The outbound SQL AtScale sends to the warehouse is never exported.
+    --language picks the languages: ALL (default) or a list, e.g. MDX,DAX.
 
 Inputs (config/.env)
     ATSCALE_API_BASE     Container API base, e.g. https://<host>/api
@@ -51,6 +54,7 @@ Run
     python3 scripts/1-setup/export-queries.py --days 7
     python3 scripts/1-setup/export-queries.py --days 7 --set Internet_Sales_20261209
     python3 scripts/1-setup/export-queries.py --start 2026-09-16T19:00:00Z --end 2026-09-17T19:00:00Z --format csv
+    python3 scripts/1-setup/export-queries.py --days 7 --language SQL
 
 Exit codes: 0 written, 2 no inbound text found, 1 configuration or API error.
 """
@@ -80,6 +84,11 @@ REPO_ROOT = _env.REPO_ROOT
 TEXT_KEYS = ("inboundQueryText", "inboundQuery", "inbound_query", "queryText", "query_text", "statement", "queryString")
 LANG_KEYS = ("inboundQueryLanguage", "queryLanguage", "query_language", "language", "inboundDialect")
 SKIP_NESTED = re.compile(r"subquer|outbound|aggregate", re.I)
+LANGUAGES = ("MDX", "DAX", "SQL")
+MDX_MARKS = ("[MEASURES]", "NON EMPTY", ".MEMBERS", "ON COLUMNS", "ON ROWS", "ON 0", "CROSSJOIN(")
+# Catalog lookups BI tools send over the PostgreSQL wire protocol. They do not
+# read the model, so they are not part of the workload.
+SQL_METADATA = re.compile(r"\b(pg_catalog|information_schema)\b|\bpg_\w+\s*\(|\bcurrent_schema\s*\(", re.I)
 FIELDS = ["id", "sql", "language", "catalogId", "modelId", "modelName", "weight",
           "queryKind", "source", "sourceQueryId", "lastSucceededUtc"]
 
@@ -227,20 +236,29 @@ def fetch_legacy(headers: dict, ctx, a) -> list[dict]:
 # ---------------------------------------------------------------- parsing
 
 def classify(text: str, lang_hint: str | None) -> str | None:
-    """MDX or DAX for a replayable inbound statement, None otherwise (SQL, empty)."""
+    """MDX, DAX or SQL for a replayable inbound statement, None otherwise.
+
+    SQL is only a SELECT or WITH query. Session commands (SET, SHOW, BEGIN)
+    and catalog lookups (pg_catalog, information_schema) return None: BI tools
+    send them over the PostgreSQL wire protocol, but they do not read the model.
+    The language hint of the query log wins; without one the text decides."""
     hint = (lang_hint or "").upper()
+    head = re.sub(r"^\s*((/\*.*?\*/|--[^\n]*\n)\s*)+", "", text, flags=re.S).lstrip().upper()
     if hint in ("MDX", "DAX"):
         return hint
-    if hint in ("SQL", "NONE"):
+    if hint == "NONE":
         return None
-    head = re.sub(r"^\s*(/\*.*?\*/\s*)+", "", text, flags=re.S).lstrip().upper()
-    if head.startswith(("EVALUATE", "DEFINE")):
+    if hint not in ("", "SQL", "POSTGRESQL", "PGWIRE"):
+        print(f"WARNING: unknown query language {lang_hint!r}, classifying by text", file=sys.stderr)
+    if head.startswith(("EVALUATE", "DEFINE")) and hint != "SQL":
         return "DAX"
-    if head.startswith(("SELECT", "WITH", "DRILLTHROUGH")):
-        up = text.upper()
-        mdx_marks = ("[MEASURES]", "NON EMPTY", ".MEMBERS", "ON COLUMNS", "ON ROWS", "ON 0", "CROSSJOIN(")
-        return "MDX" if any(m in up for m in mdx_marks) else None
-    return None
+    if not head.startswith(("SELECT", "WITH", "DRILLTHROUGH")):
+        return None
+    if hint != "SQL" and any(m in text.upper() for m in MDX_MARKS):
+        return "MDX"
+    if head.startswith("DRILLTHROUGH") or SQL_METADATA.search(text):
+        return None
+    return "SQL"
 
 
 def inbound_text(rec: dict) -> tuple[str | None, str | None]:
@@ -300,8 +318,8 @@ def group_statements(recs: list[dict], a) -> tuple[list[dict], collections.Count
         if not text:
             stats["no statement text"] += 1
             continue
-        if not lang or (a.language != "ALL" and lang != a.language):
-            stats[f"skipped language ({lang or 'SQL/unknown'})"] += 1
+        if not lang or lang not in a.languages:
+            stats[f"skipped language ({lang or 'metadata/unknown'})"] += 1
             continue
         key = hashlib.sha256(re.sub(r"\s+", " ", text.strip()).encode()).hexdigest()
         g = groups.setdefault(key, {"hash": key, "sql": text.strip(), "language": lang, "weight": 0,
@@ -381,6 +399,17 @@ def _hint_model_names(recs: list[dict], stats: collections.Counter) -> None:
           + ". Set ATSCALE_MODEL_LABEL (or --model-label) to the one you want.", file=sys.stderr)
 
 
+def _parse_languages(value: str) -> tuple[str, ...]:
+    """'ALL' -> every language; 'mdx,sql' -> ('MDX', 'SQL')."""
+    parts = [v.strip().upper() for v in value.split(",") if v.strip()]
+    if parts == ["ALL"]:
+        return LANGUAGES
+    unknown = [v for v in parts if v not in LANGUAGES]
+    if not parts or unknown:
+        raise argparse.ArgumentTypeError(f"expected ALL or a list of {', '.join(LANGUAGES)}, got {value!r}")
+    return tuple(dict.fromkeys(parts))
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--days", type=float, default=7, help="window length back from now (default 7); ignored with --start")
@@ -392,7 +421,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model-label", help="model label, also accepted as the model (default ATSCALE_MODEL_LABEL)")
     p.add_argument("--catalog-id", help="catalog GUID filter (default ATSCALE_CATALOG_ID)")
     p.add_argument("--model-id", help="model GUID filter (default ATSCALE_MODEL_ID)")
-    p.add_argument("--language", choices=["ALL", "MDX", "DAX"], default="ALL")
+    p.add_argument("--language", type=_parse_languages, default="ALL", metavar="ALL|MDX,DAX,SQL",
+                   help="inbound languages to export: ALL (default) or a comma list, e.g. MDX,DAX or SQL")
     p.add_argument("--min-count", type=int, default=1, help="drop statements seen fewer than N times")
     p.add_argument("--top", type=int, default=0, help="keep only the N most frequent (0 = all)")
     p.add_argument("--format", choices=["json", "csv"], default="json")
@@ -407,7 +437,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--timeout", type=float, default=300, help="seconds per API call")
     p.add_argument("--workers", type=int, default=4, help="parallel text calls for source 0 (default 4, max 16)")
     p.add_argument("--insecure", action="store_true", help="skip TLS verification (self-signed demo instances only)")
-    return p.parse_args()
+    a = p.parse_args()
+    a.languages = a.language if isinstance(a.language, tuple) else _parse_languages(a.language)
+    return a
 
 
 def resolve_window(a: argparse.Namespace) -> None:
@@ -439,7 +471,7 @@ def write_set_info(path: Path, a: argparse.Namespace, source: str, n_records: in
         "window": {"start": a.start, "end": a.end},
         "model": a.model, "model_label": a.model_label,
         "catalog_id": a.catalog_id, "model_id": a.model_id,
-        "language": a.language, "min_count": a.min_count, "top": a.top,
+        "languages": list(a.languages), "min_count": a.min_count, "top": a.top,
         "records": n_records,
     }
     path.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
@@ -482,7 +514,7 @@ def main() -> int:
             failed += 1
             continue
         groups, stats = group_statements(recs, a)
-        print(f"{label}: {len(recs)} records, {stats['kept']} with inbound MDX/DAX", file=sys.stderr)
+        print(f"{label}: {len(recs)} records, {stats['kept']} with inbound {'/'.join(a.languages)}", file=sys.stderr)
         raw_path.write_text(json.dumps(recs[:2000], indent=2, default=str), encoding="utf-8")
         if not groups:
             _hint_model_names(recs, stats)
@@ -493,12 +525,15 @@ def main() -> int:
         if not a.out:
             write_set_info(out.parent / "set.json", a, label, len(records))
         print_summary(records, stats, len(recs), label, out)
+        if any(r["language"] == "SQL" for r in records) and not env.get("SQL_ENDPOINT"):
+            print("NOTE: the set has SQL queries. Set SQL_ENDPOINT, SQL_USER and SQL_PAT in config/.env "
+                  "before you run it (README 'Configure the connection').", file=sys.stderr)
         return 0
 
     if failed == len(sources):
         print("\nerror: every source failed (see above). Check ATSCALE_API_BASE, the token and the network.", file=sys.stderr)
         return 1
-    print(f"\nNo inbound MDX/DAX text found. Check {raw_path} for the record fields this "
+    print(f"\nNo inbound {'/'.join(a.languages)} text found. Check {raw_path} for the record fields this "
           "AtScale version returns. Common causes: no user queries for this model in the window, "
           "the token's user cannot see other users' queries, or query text is not logged. "
           "Without text, see README 'Export queries' for the alternatives.", file=sys.stderr)

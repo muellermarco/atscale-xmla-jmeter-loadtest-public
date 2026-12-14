@@ -24,16 +24,18 @@
 #                                 "--insecure" or "--skip-diagnostics" or
 #                                 "--report-args '--sla-p95-ms 5000'"
 #   HEAP="-Xms1g -Xmx4g ..."      JMeter heap (see README, 100 users need 4 GB)
+#
+# A plan with SQL queries (JDBC samplers) also needs SQL_ENDPOINT, SQL_USER and
+# SQL_PAT in config/.env and the PostgreSQL JDBC driver in vendor/jdbc/. They
+# go to JMeter in a temporary properties file, not on the command line.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."   # scripts/4-run/mac -> repo root
 
+# Through the Python loader: the shell cannot read unquoted values with spaces.
 if [ -f config/.env ]; then
-  set -a
-  . config/.env
-  set +a
+  _env_exports="$(python3 scripts/lib/_env.py --shell)"
+  eval "$_env_exports"
 fi
-
-: "${XMLA_ENDPOINT:?Set XMLA_ENDPOINT in config/.env}"
 
 JMX="${1:-queries/3-ready/jmeter/${QUERY_SET:-<QUERY_SET>}/loadtest-100u-allqueries.jmx}"
 [ $# -gt 0 ] && shift
@@ -50,6 +52,14 @@ RUN_LABEL="${RUN_LABEL:-$CACHE_MODE}"
 if [ ! -f "$JMX" ]; then
   echo "No test plan at $JMX -- pass the plan path, set QUERY_SET in config/.env, or run scripts/3-generate/generate-jmx.py --all-stages first." >&2
   exit 1
+fi
+
+# Each endpoint is needed only when the plan has requests for it.
+HAS_XMLA=0; HAS_SQL=0
+grep -q '<HTTPSamplerProxy ' "$JMX" && HAS_XMLA=1
+grep -q '<JDBCSampler ' "$JMX" && HAS_SQL=1
+if [ "$HAS_XMLA" = 1 ]; then
+  : "${XMLA_ENDPOINT:?Set XMLA_ENDPOINT in config/.env}"
 fi
 
 if ! command -v jmeter >/dev/null 2>&1; then
@@ -72,6 +82,16 @@ START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # query with ${CatalogName}/${ModelName} in the envelope); other plans
 # ignore them. Empty values are skipped so the plan's own defaults apply.
 EXTRA=()
+[ -n "${XMLA_ENDPOINT:-}" ] && EXTRA+=(-JXMLA_ENDPOINT="$XMLA_ENDPOINT")
+SQL_PROPS=""
+if [ "$HAS_SQL" = 1 ]; then
+  JDBC_JAR="$(ls vendor/jdbc/postgresql-*.jar 2>/dev/null | head -1)"
+  [ -n "$JDBC_JAR" ] || { echo "No PostgreSQL JDBC driver in vendor/jdbc/ (see vendor/README.md)." >&2; exit 1; }
+  SQL_PROPS="$(mktemp "${TMPDIR:-/tmp}/atscale-sql.XXXXXX")"
+  trap 'rm -f "$SQL_PROPS"' EXIT
+  python3 scripts/lib/sql_properties.py "$SQL_PROPS"
+  EXTRA+=(-Juser.classpath="$PWD/$JDBC_JAR" -q "$SQL_PROPS")
+fi
 [ -n "${ATSCALE_SCHEMA:-}" ] && EXTRA+=(-JCatalogName="$ATSCALE_SCHEMA")
 [ -n "${ATSCALE_TABLE:-}" ] && EXTRA+=(-JModelName="$ATSCALE_TABLE")
 [ -n "$RAMP_OVERRIDE" ] && EXTRA+=(-JRampUpSeconds="$RAMP_OVERRIDE")
@@ -87,20 +107,38 @@ case "$CACHE_MODE" in
   noaggs)  EXTRA+=(-JQueryCacheFlag=false -JUseAggregatesFlag=false -JGenerateAggregatesFlag=false) ;;
 esac
 
+# No URL column in results.jtl: the XMLA URL carries the access token.
 jmeter -n -t "$JMX" \
-  -JXMLA_ENDPOINT="$XMLA_ENDPOINT" ${EXTRA[@]+"${EXTRA[@]}"} \
+  ${EXTRA[@]+"${EXTRA[@]}"} \
   -Jsample_variables=atscale_query_id \
+  -Jjmeter.save.saveservice.url=false \
   -l results/results.jtl \
   -e -o results/jmeter-dashboard/
 
 END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# A failed SQL session setting (set use_local_cache / create_aggregates) is only
+# a WARN line in jmeter.log and does not fail the query: say so on the console.
+if [ "$HAS_SQL" = 1 ] && [ -f jmeter.log ]; then
+  SQL_SET_ERRORS="$(grep -c 'SQL Problem in SQL session' jmeter.log || true)"
+  if [ "${SQL_SET_ERRORS:-0}" -gt 0 ]; then
+    echo "WARNING: $SQL_SET_ERRORS SQL session settings failed (see jmeter.log). The SQL queries ran," >&2
+    echo "         but the cache mode \"$CACHE_MODE\" may not have reached them." >&2
+  fi
+fi
+
 # The XMLA URL carries the access token: store it masked, the reports copy it.
-python3 -c "
-import json, re
-endpoint = re.sub(r'/xmla/[^/?#]+', '/xmla/<token>', '$XMLA_ENDPOINT')
+# The SQL endpoint is stored without its query string (it can hold a password).
+START="$START" END="$END" JMX="$JMX" HAS_SQL="$HAS_SQL" python3 -c "
+import json, os, re
+env = os.environ
+info = {'start': env['START'], 'end': env['END'],
+        'xmla_endpoint': re.sub(r'/xmla/[^/?#]+', '/xmla/<token>', env.get('XMLA_ENDPOINT', '')),
+        'plan': env['JMX']}
+if env['HAS_SQL'] == '1':
+    info['sql_endpoint'] = env.get('SQL_ENDPOINT', '').split('?')[0]
 with open('results/run-window.json', 'w') as f:
-    json.dump({'start': '$START', 'end': '$END', 'xmla_endpoint': endpoint, 'plan': '$JMX'}, f, indent=2)
+    json.dump(info, f, indent=2)
 "
 
 echo "Run window: $START -> $END (results/run-window.json)"

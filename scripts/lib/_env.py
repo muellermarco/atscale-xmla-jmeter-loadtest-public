@@ -1,5 +1,15 @@
-"""Tiny .env loader shared by the pipeline scripts (no python-dotenv dependency)."""
+"""Tiny .env loader shared by the pipeline scripts (no python-dotenv dependency).
+
+Values need no quotes, even with spaces (ATSCALE_SCHEMA=Sales Insights - SF).
+A variable already set in the environment wins over config/.env.
+
+The shell scripts load config/.env through this module, because the shell
+itself cannot read an unquoted value with spaces:
+    eval "$(python3 scripts/lib/_env.py --shell)"
+"""
 import os
+import shlex
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # scripts/lib/_env.py -> repo root
@@ -17,6 +27,21 @@ def load_env(env_path: Path | None = None) -> None:
         key = key.strip()
         value = value.strip().strip('"').strip("'")
         os.environ.setdefault(key, value)
+
+
+def shell_exports(env_path: Path | None = None) -> str:
+    """`export KEY='value'` lines for every key in config/.env, quoted for sh/bash."""
+    path = env_path or (REPO_ROOT / "config" / ".env")
+    if not path.exists():
+        return ""
+    load_env(path)
+    keys = []
+    for line in path.read_text().splitlines():
+        key, sep, _value = line.strip().partition("=")
+        key = key.strip()
+        if sep and key and not key.startswith("#") and key.replace("_", "").isalnum() and key not in keys:
+            keys.append(key)
+    return "".join(f"export {k}={shlex.quote(os.environ[k])}\n" for k in keys)
 
 
 def require(name: str) -> str:
@@ -46,3 +71,9 @@ def auth_header() -> dict:
     scheme = os.environ.get("ATSCALE_AUTH_SCHEME", "Bearer")
     token = require("ATSCALE_API_TOKEN")
     return {"Authorization": f"{scheme} {token}".strip()}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--shell"]:
+        sys.exit("usage: python3 scripts/lib/_env.py --shell")
+    sys.stdout.write(shell_exports())

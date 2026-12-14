@@ -28,7 +28,7 @@ queries/3-ready/jmeter/*
 !queries/3-ready/jmeter/.gitkeep
 queries/3-ready/postman/*/
 
-queries/3-ready/jmeter/reference/TPC-DS-Benchmark-AtScale.jmx
+queries/3-ready/jmeter/reference/
 
 __pycache__/
 *.pyc

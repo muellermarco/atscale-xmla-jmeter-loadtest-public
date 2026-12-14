@@ -11,6 +11,14 @@ plan_file, with that row's users, ramp-up and pause, and the cache/aggregate
 switches of add-cache-flags.py. All plans of one call share one query order,
 so Q01..Qnn mean the same query across 1u/10u/.../burst results.
 
+SQL queries (.sql files from convert-queries.py, inbound SQL from clients on
+the AtScale PostgreSQL wire protocol endpoint) become JDBC samplers on one
+JDBC Connection Configuration that reads SQL_ENDPOINT, SQL_USER and SQL_PAT
+as JMeter properties; run-test.sh/.bat pass them from config/.env together
+with the PostgreSQL JDBC driver in vendor/jdbc/. Each user gets its own
+connection. Only --mode inline and --all-stages support SQL. A set can mix
+MDX, DAX and SQL: every user runs all of them in one fixed order.
+
 Idempotent: re-run any time convert-queries.py changes the set. It always
 regenerates query-manifest.csv and the plans from scratch -- don't hand-edit
 the .jmx, edits will be overwritten.
@@ -69,18 +77,27 @@ LOADTEST_STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages-loadtest-allquer
 DEFAULT_PLAN_NAME = "loadtest-100u-allqueries.jmx"
 
 SOAP_ACTION_EXECUTE = "urn:schemas-microsoft-com:xml-analysis:Execute"
+REQUEST_SUFFIXES = (".xml", ".sql")
+JDBC_POOL = "atscale_sql"
+
+
+def _request_files(recorded_dir: Path) -> list[Path]:
+    """Converted requests in file-name order: XMLA envelopes and SQL statements together."""
+    return sorted((f for suffix in REQUEST_SUFFIXES for f in recorded_dir.glob(f"*{suffix}")), key=lambda f: f.name)
+
+
+def _meta_for(request_file: Path) -> dict:
+    meta_file = request_file.with_suffix("").with_suffix(".meta.json")
+    return json.loads(meta_file.read_text()) if meta_file.exists() else {}
 
 
 def scan_recorded_queries(recorded_dir: Path) -> list[dict]:
     rows = []
-    for xml_file in sorted(recorded_dir.glob("*.xml")):
-        meta_file = xml_file.with_suffix("").with_suffix(".meta.json")
-        meta = {}
-        if meta_file.exists():
-            meta = json.loads(meta_file.read_text())
+    for request_file in _request_files(recorded_dir):
+        meta = _meta_for(request_file)
         rows.append(
             {
-                "filename": xml_file.name,
+                "filename": request_file.name,
                 "weight": int(meta.get("weight", 1)),
                 "model": meta.get("model", ""),
                 "source_client": meta.get("source_client", ""),
@@ -219,6 +236,61 @@ def _http_sampler(recorded_dir_rel: str = "queries/2-converted", body: str | Non
 {_response_assertions()}
 {_query_id_extractor()}
         </hashTree>"""
+
+
+def _jdbc_sampler(query: str, name: str) -> str:
+    """One SQL query on the JDBC pool, with the statement written into the .jmx.
+
+    "Count Records" reads every row of the result, like a BI client does, but
+    keeps only the row count, so 100 users do not hold 100 result sets in the
+    JMeter heap. A JDBC error marks the sample as failed by itself, so no
+    assertion is needed. The PostgreSQL wire protocol returns no AtScale query
+    id: these samples join the AtScale diagnostics by time window only."""
+    return f"""
+        <JDBCSampler guiclass="TestBeanGUI" testclass="JDBCSampler" testname="{escape(name)}" enabled="true">
+          <stringProp name="dataSource">{JDBC_POOL}</stringProp>
+          <stringProp name="query">{escape(query)}</stringProp>
+          <stringProp name="queryArguments"></stringProp>
+          <stringProp name="queryArgumentsTypes"></stringProp>
+          <stringProp name="queryTimeout"></stringProp>
+          <stringProp name="queryType">Select Statement</stringProp>
+          <stringProp name="resultSetHandler">Count Records</stringProp>
+          <stringProp name="resultSetMaxRows"></stringProp>
+          <stringProp name="resultVariable"></stringProp>
+          <stringProp name="variableNames"></stringProp>
+        </JDBCSampler>
+        <hashTree>
+__THINK_TIME__
+        </hashTree>"""
+
+
+def _jdbc_connection() -> str:
+    """JDBC Connection Configuration for the AtScale PostgreSQL wire protocol endpoint.
+
+    poolMax 0 gives every JMeter thread its own connection, like N users with
+    N BI clients. keepAlive is off: a validation query would show up in the
+    AtScale query log as user traffic. The values are JMeter properties, not
+    User Defined Variables, because the pool is built when the test starts."""
+    return f"""
+      <JDBCDataSource guiclass="TestBeanGUI" testclass="JDBCDataSource" testname="AtScale SQL (PostgreSQL wire protocol)" enabled="true">
+        <boolProp name="autocommit">true</boolProp>
+        <stringProp name="checkQuery"></stringProp>
+        <stringProp name="connectionAge">5000</stringProp>
+        <stringProp name="connectionProperties"></stringProp>
+        <stringProp name="dataSource">{JDBC_POOL}</stringProp>
+        <stringProp name="dbUrl">${{__P(SQL_ENDPOINT,)}}</stringProp>
+        <stringProp name="driver">org.postgresql.Driver</stringProp>
+        <stringProp name="initQuery"></stringProp>
+        <boolProp name="keepAlive">false</boolProp>
+        <stringProp name="password">${{__P(SQL_PAT,)}}</stringProp>
+        <stringProp name="poolMax">0</stringProp>
+        <boolProp name="preinit">false</boolProp>
+        <stringProp name="timeout">60000</stringProp>
+        <stringProp name="transactionIsolation">DEFAULT</stringProp>
+        <stringProp name="trimInterval">60000</stringProp>
+        <stringProp name="username">${{__P(SQL_USER,)}}</stringProp>
+      </JDBCDataSource>
+      <hashTree/>"""
 
 
 def _query_id_extractor() -> str:
@@ -407,7 +479,7 @@ def _listener(guiclass: str, name: str, *, enabled: bool = True, filename: str =
       <hashTree/>"""
 
 
-def _wrap_test_plan(thread_groups_xml: str, extra_udvs: list[tuple[str, str, str]] = ()) -> str:
+def _wrap_test_plan(thread_groups_xml: str, extra_udvs: list[tuple[str, str, str]] = (), *, with_jdbc: bool = False) -> str:
     header_manager = _header_manager(
         "SOAP headers",
         {
@@ -433,7 +505,7 @@ def _wrap_test_plan(thread_groups_xml: str, extra_udvs: list[tuple[str, str, str
       <stringProp name="TestPlan.user_define_classpath"></stringProp>
     </TestPlan>
     <hashTree>
-{header_manager}
+{header_manager}{_jdbc_connection() if with_jdbc else ""}
 {thread_groups_xml}
 {listeners}
     </hashTree>
@@ -521,6 +593,23 @@ def _inline_envelope(xml_text: str, model: str) -> str:
     return text
 
 
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _inline_sql(sql_text: str, model: str, catalog: str) -> str:
+    """SQL statement with the quoted catalog (schema) and model (table) names
+    replaced by "${CatalogName}" and "${ModelName}", the SQL counterpart of
+    _inline_envelope. Over the PostgreSQL wire protocol AtScale shows a
+    catalog as a schema and a model as a table, e.g.
+    "Sales Insights - SF"."Internet Sales"."""
+    text = sql_text
+    for name, var in ((model, "${ModelName}"), (catalog, "${CatalogName}")):
+        if name:
+            text = text.replace(_quoted(name), f'"{var}"')
+    return text
+
+
 def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycles: int, ramp_up_sec: int | str, think_min: float, think_max: float, catalog_default: str, model_default: str, label_default: str) -> str:
     """One HTTP sampler per recorded query with the SOAP body written into
     the .jmx -- the shape of AtScale's internal TPC-DS benchmark plan
@@ -546,7 +635,11 @@ def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycle
     for i, q in enumerate(queries, 1):
         name = (f"Q{i:02d} {q['language']} {q['source_id'][:8] or q['filename']} - Label: ${{Label}} - Catalog: ${{CatalogName}}"
                 f" - Model: ${{ModelName}} - Threads: ${{NumberOfThreads}} - Loops: ${{NumberOfLoops}}")
-        samplers.append(_http_sampler(body=_inline_envelope(q["xml"], q["model"]), name=name).replace("__THINK_TIME__", timer))
+        if q["language"] == "SQL":
+            sampler = _jdbc_sampler(_inline_sql(q["body"], q["model"], q["catalog"]), name)
+        else:
+            sampler = _http_sampler(body=_inline_envelope(q["body"], q["model"]), name=name)
+        samplers.append(sampler.replace("__THINK_TIME__", timer))
     ramp_follows_threads = ramp_up_sec == "threads"
     ramp_expr = "${NumberOfThreads}" if ramp_follows_threads else "${RampUpSeconds}"
     ramp_label = "ramp-up 1s/user" if ramp_follows_threads else f"ramp-up {ramp_up_sec}s"
@@ -577,18 +670,24 @@ def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycle
     if not ramp_follows_threads:
         udvs.append(("RampUpSeconds", f"${{__P(RampUpSeconds,{ramp_up_sec})}}", "Seconds to start all users"))
     udvs.append(("Label", f"${{__P(Label,{label_default})}}", "Free-text run label, lands in every sampler name"))
-    return _wrap_test_plan(thread_group, udvs)
+    return _wrap_test_plan(thread_group, udvs, with_jdbc=any(q["language"] == "SQL" for q in queries))
 
 
 def load_recorded_envelopes(recorded_dir: Path) -> list[dict]:
+    """Every converted request of the set: XMLA envelopes (.xml) and SQL statements (.sql)."""
     rows = []
-    for xml_file in sorted(recorded_dir.glob("*.xml")):
-        meta_file = xml_file.with_suffix("").with_suffix(".meta.json")
-        meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+    for request_file in _request_files(recorded_dir):
+        meta = _meta_for(request_file)
+        body = request_file.read_text()
+        if request_file.suffix == ".sql":
+            language = "SQL"
+        else:
+            language = (meta.get("language") or ("DAX" if "<Cube>" in body else "MDX")).upper()
         rows.append({
-            "filename": xml_file.name,
-            "xml": xml_file.read_text(),
-            "language": (meta.get("language") or ("DAX" if "<Cube>" in xml_file.read_text() else "MDX")).upper(),
+            "filename": request_file.name,
+            "body": body,
+            "language": language,
+            "catalog": meta.get("xmla_catalog", ""),
             "model": meta.get("model", ""),
             "source_model": meta.get("source_model") or meta.get("model", ""),
             "source_id": meta.get("source_id", ""),
@@ -689,6 +788,10 @@ def main() -> None:
             sys.exit(f"No queryfile rows in {args.reuse_selection}")
     else:
         rows = scan_recorded_queries(qs.converted)
+        n_sql = sum(1 for r in rows if r["filename"].endswith(".sql"))
+        if n_sql and args.mode != "inline":
+            sys.exit(f"{qs.converted} has {n_sql} SQL quer{'y' if n_sql == 1 else 'ies'}. "
+                     "SQL runs only in --mode inline or with --all-stages.")
         if not rows:
             print(
                 f"No recorded queries found in {qs.converted}. Run scripts/2-convert/convert-queries.py --set {qs.name} first.",

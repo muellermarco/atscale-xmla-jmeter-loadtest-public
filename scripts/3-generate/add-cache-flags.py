@@ -14,6 +14,19 @@ Purpose
     -JQueryCacheFlag=false etc. These are standard AtScale XMLA connection
     properties.
 
+    SQL samplers (JDBC, PostgreSQL wire protocol) get two session settings
+    instead, sent on the sampler's own connection right before each query,
+    the way AtScale's TPC-DS benchmark plan does it over JDBC:
+
+        QueryCacheFlag          -> set use_local_cache = <flag>
+        GenerateAggregatesFlag  -> set create_aggregates = <flag>
+
+    UseAggregatesFlag has no SQL session setting: a SQL query still uses
+    existing aggregates when the flag is false. The SET statements run as
+    JDBC PreProcessors with "Update Statement", because the PostgreSQL driver
+    rejects a statement without a result set in "Select Statement" mode. A
+    failed SET is logged in jmeter.log and does not fail the query sample.
+
 Inputs
     --src      existing inline .jmx (the one you run today)
     --out      new .jmx to write (refuses to overwrite --src)
@@ -47,14 +60,17 @@ from pathlib import Path
 FLAGS = (
     # (variable, XMLA properties it drives, description)
     ("QueryCacheFlag", ("UseQueryCache", "UseAggregateCache"),
-     "true/false -- XMLA UseQueryCache and UseAggregateCache. false = no result from the query cache or aggregate cache"),
+     "true/false -- XMLA UseQueryCache and UseAggregateCache, SQL set use_local_cache. false = no result from the query cache or aggregate cache"),
     ("UseAggregatesFlag", ("UseAggregates",),
-     "true/false -- XMLA UseAggregates. false = every query goes to the warehouse tables"),
+     "true/false -- XMLA UseAggregates (no SQL equivalent). false = every XMLA query goes to the warehouse tables"),
     ("GenerateAggregatesFlag", ("GenerateAggregates",),
-     "true/false -- XMLA GenerateAggregates. false = this run does not make AtScale build new aggregates"),
+     "true/false -- XMLA GenerateAggregates, SQL set create_aggregates. false = this run does not make AtScale build new aggregates"),
 )
 # Plans write the body line either with a "&#xd;" suffix or without one, and
 # with LF or CRLF; the new property lines copy the indent and ending found.
+# (variable, SQL session setting) for the JDBC samplers; see the module docstring.
+SQL_SETTINGS = (("QueryCacheFlag", "use_local_cache"), ("GenerateAggregatesFlag", "create_aggregates"))
+JDBC_SAMPLER_TREE = re.compile(r"(</JDBCSampler>\r?\n( *)<hashTree>\r?\n)")
 CATALOG_LINE = re.compile(r"^( *)(&lt;Catalog&gt;\$\{CatalogName\}&lt;/Catalog&gt;)(&#xd;)?(\r?\n)", re.M)
 
 
@@ -89,10 +105,42 @@ def add_udvs(text: str, defaults: dict[str, str]) -> str:
     return text[:m.end()] + blocks + text[m.end():]
 
 
-def add_properties(text: str) -> str:
-    """Add the XMLA properties after <Catalog> in every request body."""
-    if "&lt;UseQueryCache&gt;" in text:
+def _sql_preprocessor(variable: str, setting: str, indent: str) -> str:
+    return (
+        f'{indent}  <JDBCPreProcessor guiclass="TestBeanGUI" testclass="JDBCPreProcessor" testname="SQL session: {setting}" enabled="true">\n'
+        f'{indent}    <stringProp name="dataSource">atscale_sql</stringProp>\n'
+        f'{indent}    <stringProp name="query">set {setting} = ${{{variable}}}</stringProp>\n'
+        f'{indent}    <stringProp name="queryArguments"></stringProp>\n'
+        f'{indent}    <stringProp name="queryArgumentsTypes"></stringProp>\n'
+        f'{indent}    <stringProp name="queryTimeout"></stringProp>\n'
+        f'{indent}    <stringProp name="queryType">Update Statement</stringProp>\n'
+        f'{indent}    <stringProp name="resultSetHandler">Store as String</stringProp>\n'
+        f'{indent}    <stringProp name="resultSetMaxRows"></stringProp>\n'
+        f'{indent}    <stringProp name="resultVariable"></stringProp>\n'
+        f'{indent}    <stringProp name="variableNames"></stringProp>\n'
+        f'{indent}  </JDBCPreProcessor>\n'
+        f'{indent}  <hashTree/>\n'
+    )
+
+
+def add_sql_settings(text: str) -> str:
+    """Add the SQL session settings as PreProcessors to every JDBC sampler."""
+    if "<JDBCSampler " not in text or "SQL session: use_local_cache" in text:
         return text
+    def _insert(m: re.Match) -> str:
+        return m.group(1) + "".join(_sql_preprocessor(v, st, m.group(2)) for v, st in SQL_SETTINGS)
+    text, count = JDBC_SAMPLER_TREE.subn(_insert, text)
+    if count != text.count("<JDBCSampler "):
+        sys.exit(f"Added SQL session settings to {count} of {text.count('<JDBCSampler ')} JDBC samplers.")
+    return text
+
+
+def add_properties(text: str) -> str:
+    """Add the switches to every request: XMLA properties after <Catalog>,
+    SQL session settings before every JDBC sampler."""
+    text = add_sql_settings(text)
+    if "&lt;UseQueryCache&gt;" in text or "<HTTPSamplerProxy " not in text:
+        return text  # XMLA flags already there, or a SQL-only plan with no XMLA request
     def _insert(m: re.Match) -> str:
         indent, cr, eol = m.group(1), m.group(3) or "", m.group(4)
         props = "".join(
@@ -144,7 +192,8 @@ def main() -> None:
 
     ET.fromstring(text.encode("utf-8"))  # fail before writing if the XML broke
     a.out.write_text(text, encoding="utf-8")
-    print(f"{text.count('&lt;UseQueryCache&gt;')} requests with cache/aggregate flags, NumberOfThreads={a.threads}, stage {a.stage_id} -> {a.out}")
+    print(f"{text.count('&lt;UseQueryCache&gt;')} XMLA and {text.count('<JDBCSampler ')} SQL requests with cache/aggregate flags, "
+          f"NumberOfThreads={a.threads}, stage {a.stage_id} -> {a.out}")
 
 
 if __name__ == "__main__":
