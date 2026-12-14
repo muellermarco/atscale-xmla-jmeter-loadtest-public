@@ -1,0 +1,16 @@
+{
+  "weight": 1,
+  "source_client": "example",
+  "model": "internet_sales",
+  "captured_at": "20261207T092339Z",
+  "source_id": "1a2b3c02-0000-4000-8000-000000000002",
+  "source_model": "internet_sales",
+  "language": "MDX",
+  "catalog_id": "00000000-0000-0000-0000-000000000001",
+  "model_id": "00000000-0000-0000-0000-000000000002",
+  "xmla_catalog": "SET_CATALOG_NAME",
+  "query_kind": "InboundSemanticMdx",
+  "envelope_verified": true,
+  "source_field": "example over the public Internet Sales sample model",
+  "source_file": "example-queries.json"
+}

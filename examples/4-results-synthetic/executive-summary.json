@@ -1,0 +1,93 @@
+{
+  "meta": {
+    "xmla_endpoint": "https://<host>/engine/xmla/<token>",
+    "api_base": "",
+    "model": "",
+    "start": "2026-12-07T09:30:00Z",
+    "end": "2026-12-07T09:30:16Z",
+    "pacing": "constant 0.75s pause before each query (TPC-DS-benchmark style: nearly every thread stays in flight)",
+    "join_mode": "queryId"
+  },
+  "summary": {
+    "total": 40,
+    "n_success": 40,
+    "success_rate": 1.0,
+    "p95_all": 940.0,
+    "p99_all": 1130.0,
+    "p95_success": 940.0,
+    "throughput_all": 2.7997480226779587,
+    "throughput_success": 2.7997480226779587,
+    "peak_concurrency": 4,
+    "mean_in_flight": 1.739273465388115,
+    "peak_threads": 10,
+    "monitoring_coverage": 0.0,
+    "cache_hit_rate": null,
+    "cache_hits": 0,
+    "matched_count": 0,
+    "failures": {},
+    "sla_rows": [
+      [
+        "Sample size",
+        "40",
+        ">= 1",
+        "MET"
+      ],
+      [
+        "Success rate",
+        "100.00%",
+        ">= 99.00%",
+        "MET"
+      ],
+      [
+        "P95 latency (all outcomes)",
+        "940 ms",
+        "<= 5,000 ms",
+        "MET"
+      ],
+      [
+        "P99 latency (all outcomes)",
+        "1,130 ms",
+        "<= 10,000 ms",
+        "MET"
+      ],
+      [
+        "Successful throughput",
+        "2.80 q/s",
+        ">= 10.00 q/s",
+        "NOT MET"
+      ],
+      [
+        "Peak requests in flight",
+        "4",
+        "informational",
+        "INFO"
+      ],
+      [
+        "Mean requests in flight",
+        "1.7",
+        "informational",
+        "INFO"
+      ],
+      [
+        "Peak active threads (allThreads)",
+        "10",
+        "informational",
+        "INFO"
+      ],
+      [
+        "Monitoring coverage",
+        "0.00%",
+        ">= 90.00%",
+        "NOT MET"
+      ],
+      [
+        "Cache-hit ratio (known only)",
+        "n/a",
+        "informational",
+        "INFO"
+      ]
+    ],
+    "overall_pass": false,
+    "span_s": 14.287
+  }
+}

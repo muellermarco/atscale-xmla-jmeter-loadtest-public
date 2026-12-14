@@ -1,0 +1,18 @@
+id,sql,language,catalogId,modelId,modelName,weight,queryKind,source
+1a2b3c01-0000-4000-8000-000000000001,"SELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,
+NON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS
+FROM [internet_sales]",MDX,00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-000000000002,internet_sales,3,InboundSemanticMdx,example over the public Internet Sales sample model
+1a2b3c02-0000-4000-8000-000000000002,"SELECT NON EMPTY {[Measures].[Sales Amount]} ON COLUMNS,
+NON EMPTY CrossJoin([Order Date Dimension].[Order Date Month Hierarchy].[Order Year].MEMBERS, [Product Dimension].[Product Dimension].[Product Category].MEMBERS) ON ROWS
+FROM [internet_sales]",MDX,00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-000000000002,internet_sales,1,InboundSemanticMdx,example over the public Internet Sales sample model
+1a2b3c03-0000-4000-8000-000000000003,"EVALUATE
+SUMMARIZECOLUMNS(
+  'Geography Dimension'[Country],
+  ""Sales Amount"", [Sales Amount]
+)",DAX,00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-000000000002,internet_sales,2,InboundSemanticDax,example over the public Internet Sales sample model
+1a2b3c04-0000-4000-8000-000000000004,"EVALUATE
+SUMMARIZECOLUMNS(
+  'Color Dimension'[Color],
+  'Order Date Dimension'[Order Year],
+  ""Order Quantity"", [Order Quantity]
+)",DAX,00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-000000000002,internet_sales,1,InboundSemanticDax,example over the public Internet Sales sample model

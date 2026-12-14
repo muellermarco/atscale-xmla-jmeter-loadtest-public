@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset='utf-8'>
+<title>AtScale XMLA Concurrency Test Report</title>
+<style>body{font-family:-apple-system,Segoe UI,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;line-height:1.5}table{border-collapse:collapse;width:100%;margin:1rem 0}th,td{border:1px solid #ccc;padding:6px 10px;text-align:left;font-size:0.9rem}th{background:#f4f4f4}code{background:#f0f0f0;padding:1px 4px;border-radius:3px}</style>
+</head><body>
+<h1>AtScale XMLA Concurrency Test Report</h1>
+<h2>Overview</h2>
+<p>&bull; **AtScale endpoint:** https://<host>/engine/xmla/<token></p>
+<p>&bull; **API base:** </p>
+<p>&bull; **Model:** </p>
+<p>&bull; **Run window:** 2026-12-07T09:30:00Z -> 2026-12-07T09:30:16Z</p>
+<p>&bull; **Client/server correlation:** exact `queryId` join (results.jtl's atscale_query_id column)</p>
+<table>
+<tr><th>Stage</th><th>Users</th><th>Throughput (achieved / target QPM)</th><th>P50</th><th>P95</th><th>P99</th><th>Error rate</th><th>SLO</th><th>Pass/Fail</th></tr>
+<tr><td>loadtest-10u</td><td>10</td><td>168.0 / 0-0</td><td>599 ms</td><td>940 ms</td><td>1,130 ms</td><td>0.0%</td><td>15000 ms (pass-through)</td><td>PASS</td></tr>
+<tr><td>loadtest-30u</td><td>30</td><td>0.0 / 0-0</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>15000 ms (pass-through)</td><td>FAIL</td></tr>
+<tr><td>loadtest-50u</td><td>50</td><td>0.0 / 0-0</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>15000 ms (pass-through)</td><td>FAIL</td></tr>
+<tr><td>loadtest</td><td>100</td><td>0.0 / 0-0</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>15000 ms (pass-through)</td><td>FAIL</td></tr>
+</table>
+<p>**Verdict:** Held through all 1 stage(s) run: every one met its latency SLO with zero errors.</p>
+<h2>Duration breakdown</h2>
+<table>
+<tr><th>Stage</th><th>Inbound (avg/P95)</th><th>Planning (avg/P95)</th><th>Outbound (avg/P95)</th><th>Result Proc (avg/P95)</th><th>Total avg/P95 (AtScale)</th><th>Warehouse/cache wait (avg/P95)</th><th>Cache hit rate</th></tr>
+<tr><td>loadtest-10u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr>
+<tr><td>loadtest-30u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr>
+<tr><td>loadtest-50u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr>
+<tr><td>loadtest</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr>
+</table>
+<h3>Client vs. AtScale-reported latency gap (network/gateway overhead)</h3>
+<table>
+<tr><th>Stage</th><th>Client P95 (JMeter)</th><th>AtScale P95 (duration)</th><th>Gap</th></tr>
+<tr><td>loadtest-10u</td><td>940 ms</td><td>n/a</td><td>n/a</td></tr>
+<tr><td>loadtest-30u</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
+<tr><td>loadtest-50u</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
+<tr><td>loadtest</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
+</table>
+<p>*The gap is time spent outside AtScale entirely: network, load balancer/gateway, and JMeter's own overhead. It is not attributable to the engine or the warehouse.*</p>
+<h3>Which phase grows fastest under concurrency</h3>
+<p>Not enough stage data with AtScale diagnostics to compare phase growth across concurrency.</p>
+<p>*"Warehouse/cache wait" (from the Query Monitor Data endpoint's `subqueriesFirstWaitDuration`) is AtScale's own measurement of queueing time before a subquery started executing -- a real contention signal, including for cache hits under concurrency (a cache hit still queues if the cache layer itself is contended). It's a per-query wait time as AtScale observed it, not the warehouse's own internal queue depth or autoscaling state -- the warehouse's native console/metrics are still worth checking manually alongside this report for that.*</p>
+</body></html>

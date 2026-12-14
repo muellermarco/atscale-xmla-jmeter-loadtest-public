@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <Execute xmlns="urn:schemas-microsoft-com:xml-analysis">
+      <Command><Statement>SELECT NON EMPTY {[Measures].[Sales Amount]} ON COLUMNS,
+NON EMPTY CrossJoin([Order Date Dimension].[Order Date Month Hierarchy].[Order Year].MEMBERS, [Product Dimension].[Product Dimension].[Product Category].MEMBERS) ON ROWS
+FROM [internet_sales]</Statement></Command>
+      <Properties><PropertyList>
+        <Catalog>SET_CATALOG_NAME</Catalog>
+        <Format>Multidimensional</Format>
+        <AxisFormat>TupleFormat</AxisFormat>
+      </PropertyList></Properties>
+    </Execute>
+  </soap:Body>
+</soap:Envelope>

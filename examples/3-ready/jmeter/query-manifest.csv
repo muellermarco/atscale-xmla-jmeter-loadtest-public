@@ -1,0 +1,5 @@
+filename,weight,model,source_client
+20261207T092339Z_1a2b3c01.xml,3,internet_sales,example
+20261207T092339Z_1a2b3c02.xml,1,internet_sales,example
+20261207T092339Z_1a2b3c03.xml,2,internet_sales,example
+20261207T092339Z_1a2b3c04.xml,1,internet_sales,example

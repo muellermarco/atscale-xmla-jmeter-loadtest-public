@@ -1,0 +1,83 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>AtScale Query Diagnostics Dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface-1:      #fcfcfb;
+  --page-plane:     #f9f9f7;
+  --text-primary:   #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted:     #898781;
+  --gridline:       #e1e0d9;
+  --baseline:       #c3c2b7;
+  --border:         rgba(11,11,11,0.10);
+  --phase-1: #2a78d6; --phase-2: #eb6834; --phase-3: #1baf7a; --phase-4: #eda100;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface-1:      #1a1a19;
+    --page-plane:     #0d0d0d;
+    --text-primary:   #ffffff;
+    --text-secondary: #c3c2b7;
+    --text-muted:     #898781;
+    --gridline:       #2c2c2a;
+    --baseline:       #383835;
+    --border:         rgba(255,255,255,0.10);
+    --phase-1: #3987e5; --phase-2: #d95926; --phase-3: #199e70; --phase-4: #c98500;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-plane); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text-primary); }
+.viz-root { max-width: 900px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
+.meta { color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 1.75rem; line-height: 1.5; }
+.meta code { background: var(--gridline); padding: 1px 5px; border-radius: 3px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 2rem; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.tile .value { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .label { font-size: 0.75rem; color: var(--text-secondary); margin-top: 2px; }
+section { margin-bottom: 2.5rem; }
+h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+.subtitle { color: var(--text-secondary); font-size: 0.82rem; margin-bottom: 0.75rem; }
+.chart-card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 8px 8px; }
+svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.axis-label { fill: var(--text-muted); font-size: 11px; }
+.grid-line { stroke: var(--gridline); stroke-width: 1; }
+.baseline { stroke: var(--baseline); stroke-width: 1; }
+.bar-total-label { fill: var(--text-primary); font-size: 11px; font-weight: 600; text-anchor: middle; }
+.no-data-label { fill: var(--text-muted); font-size: 11px; text-anchor: middle; font-style: italic; }
+.phase-1 { fill: var(--phase-1); stroke: var(--phase-1); background: var(--phase-1); }
+.phase-2 { fill: var(--phase-2); stroke: var(--phase-2); background: var(--phase-2); }
+.phase-3 { fill: var(--phase-3); stroke: var(--phase-3); background: var(--phase-3); }
+.phase-4 { fill: var(--phase-4); stroke: var(--phase-4); background: var(--phase-4); }
+.trend-line { fill: none; stroke-width: 2; }
+.trend-marker { stroke: var(--surface-1); stroke-width: 1.5; }
+.trend-label { font-size: 11px; font-weight: 600; fill: var(--text-secondary); }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; font-size: 0.8rem; color: var(--text-secondary); }
+.legend-item { display: flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+details { margin-top: 10px; }
+summary { cursor: pointer; font-size: 0.8rem; color: var(--text-secondary); }
+table.data-table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 0.82rem; }
+table.data-table th, table.data-table td { border: 1px solid var(--gridline); padding: 5px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+table.data-table th:first-child, table.data-table td:first-child { text-align: left; font-variant-numeric: normal; }
+table.data-table th { background: var(--page-plane); color: var(--text-secondary); font-weight: 600; }
+</style></head>
+<body><div class="viz-root">
+<h1>AtScale Query Diagnostics Dashboard</h1>
+<div class="meta">
+Sourced entirely from AtScale's own query log (<code>GET /v1/query</code>) -- no JMeter client timing anywhere on this page.
+See <code>summary-report.html</code> for the client-vs-AtScale latency gap.<br>
+Model:  &middot; Run window: 2026-12-07T09:30:00Z &rarr; 2026-12-07T09:30:16Z
+</div>
+<div class="tiles"><div class="tile"><div class="value">0</div><div class="label">Queries analyzed</div></div><div class="tile"><div class="value">n/a</div><div class="label">Error rate</div></div><div class="tile"><div class="value">n/a</div><div class="label">Cache hit rate</div></div><div class="tile"><div class="value">n/a</div><div class="label">P95 total duration</div></div><div class="tile"><div class="value">n/a</div><div class="label">P95 warehouse/cache wait</div></div></div>
+<section>
+<h2>Duration per phase, by stage</h2>
+<div class="subtitle">Average duration (ms) for each of Inbound Query / Planning / Outbound / Result Processing, stacked to the average total per stage.</div>
+<div class="chart-card"><svg viewBox="0 0 820 380" width="100%" role="img" aria-label="Average duration per phase, by stage"><line x1="56" y1="340.0" x2="804" y2="340.0" class="grid-line"/><text x="48" y="340.0" class="axis-label" text-anchor="end" dominant-baseline="middle">0</text><line x1="56" y1="262.5" x2="804" y2="262.5" class="grid-line"/><text x="48" y="262.5" class="axis-label" text-anchor="end" dominant-baseline="middle">0</text><line x1="56" y1="185.0" x2="804" y2="185.0" class="grid-line"/><text x="48" y="185.0" class="axis-label" text-anchor="end" dominant-baseline="middle">0</text><line x1="56" y1="107.5" x2="804" y2="107.5" class="grid-line"/><text x="48" y="107.5" class="axis-label" text-anchor="end" dominant-baseline="middle">1</text><line x1="56" y1="30.0" x2="804" y2="30.0" class="grid-line"/><text x="48" y="30.0" class="axis-label" text-anchor="end" dominant-baseline="middle">1</text><line x1="56" y1="340.0" x2="804" y2="340.0" class="baseline"/><text x="295.0" y="358.0" class="axis-label" text-anchor="middle">loadtest-10u</text><rect x="260.0" y="300.0" width="70.0" height="40" fill="none" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3,3" rx="3"/><text x="295.0" y="320.0" class="no-data-label" dominant-baseline="middle">no data</text><text x="385.0" y="358.0" class="axis-label" text-anchor="middle">loadtest-30u</text><rect x="350.0" y="300.0" width="70.0" height="40" fill="none" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3,3" rx="3"/><text x="385.0" y="320.0" class="no-data-label" dominant-baseline="middle">no data</text><text x="475.0" y="358.0" class="axis-label" text-anchor="middle">loadtest-50u</text><rect x="440.0" y="300.0" width="70.0" height="40" fill="none" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3,3" rx="3"/><text x="475.0" y="320.0" class="no-data-label" dominant-baseline="middle">no data</text><text x="565.0" y="358.0" class="axis-label" text-anchor="middle">loadtest</text><rect x="530.0" y="300.0" width="70.0" height="40" fill="none" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3,3" rx="3"/><text x="565.0" y="320.0" class="no-data-label" dominant-baseline="middle">no data</text><text x="12" y="20" class="axis-label">ms (avg)</text></svg><div class="legend"><span class="legend-item"><span class="legend-swatch phase-1"></span>Inbound Query</span><span class="legend-item"><span class="legend-swatch phase-2"></span>Planning</span><span class="legend-item"><span class="legend-swatch phase-3"></span>Outbound</span><span class="legend-item"><span class="legend-swatch phase-4"></span>Result Processing</span></div>
+<details><summary>Table view</summary><table class="data-table"><tr><th>Stage</th><th>Inbound Query avg / P95</th><th>Planning avg / P95</th><th>Outbound avg / P95</th><th>Result Processing avg / P95</th><th>Total avg / P95</th><th>Warehouse/cache wait avg / P95</th><th>Cache hit rate</th></tr><tr><td>loadtest-10u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr><tr><td>loadtest-30u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr><tr><td>loadtest-50u</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr><tr><td>loadtest</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a / n/a</td><td>n/a</td></tr></table></details>
+</div>
+</section>
+
+</div></body></html>

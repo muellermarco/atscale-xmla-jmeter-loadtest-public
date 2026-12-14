@@ -1,0 +1,6 @@
+{
+  "start": "2026-12-07T09:30:00Z",
+  "end": "2026-12-07T09:30:16Z",
+  "xmla_endpoint": "https://<host>/engine/xmla/<token>",
+  "plan": "examples/3-ready/jmeter/loadtest-10u-allqueries.jmx"
+}

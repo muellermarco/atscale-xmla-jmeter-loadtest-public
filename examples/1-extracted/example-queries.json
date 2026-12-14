@@ -1,0 +1,46 @@
+[
+  {
+    "id": "1a2b3c01-0000-4000-8000-000000000001",
+    "sql": "SELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,\nNON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS\nFROM [internet_sales]",
+    "language": "MDX",
+    "catalogId": "00000000-0000-0000-0000-000000000001",
+    "modelId": "00000000-0000-0000-0000-000000000002",
+    "modelName": "internet_sales",
+    "weight": 3,
+    "queryKind": "InboundSemanticMdx",
+    "source": "example over the public Internet Sales sample model"
+  },
+  {
+    "id": "1a2b3c02-0000-4000-8000-000000000002",
+    "sql": "SELECT NON EMPTY {[Measures].[Sales Amount]} ON COLUMNS,\nNON EMPTY CrossJoin([Order Date Dimension].[Order Date Month Hierarchy].[Order Year].MEMBERS, [Product Dimension].[Product Dimension].[Product Category].MEMBERS) ON ROWS\nFROM [internet_sales]",
+    "language": "MDX",
+    "catalogId": "00000000-0000-0000-0000-000000000001",
+    "modelId": "00000000-0000-0000-0000-000000000002",
+    "modelName": "internet_sales",
+    "weight": 1,
+    "queryKind": "InboundSemanticMdx",
+    "source": "example over the public Internet Sales sample model"
+  },
+  {
+    "id": "1a2b3c03-0000-4000-8000-000000000003",
+    "sql": "EVALUATE\nSUMMARIZECOLUMNS(\n  'Geography Dimension'[Country],\n  \"Sales Amount\", [Sales Amount]\n)",
+    "language": "DAX",
+    "catalogId": "00000000-0000-0000-0000-000000000001",
+    "modelId": "00000000-0000-0000-0000-000000000002",
+    "modelName": "internet_sales",
+    "weight": 2,
+    "queryKind": "InboundSemanticDax",
+    "source": "example over the public Internet Sales sample model"
+  },
+  {
+    "id": "1a2b3c04-0000-4000-8000-000000000004",
+    "sql": "EVALUATE\nSUMMARIZECOLUMNS(\n  'Color Dimension'[Color],\n  'Order Date Dimension'[Order Year],\n  \"Order Quantity\", [Order Quantity]\n)",
+    "language": "DAX",
+    "catalogId": "00000000-0000-0000-0000-000000000001",
+    "modelId": "00000000-0000-0000-0000-000000000002",
+    "modelName": "internet_sales",
+    "weight": 1,
+    "queryKind": "InboundSemanticDax",
+    "source": "example over the public Internet Sales sample model"
+  }
+]

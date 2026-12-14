@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <Execute xmlns="urn:schemas-microsoft-com:xml-analysis">
+      <Command><Statement>EVALUATE
+SUMMARIZECOLUMNS(
+  'Geography Dimension'[Country],
+  "Sales Amount", [Sales Amount]
+)</Statement></Command>
+      <Properties><PropertyList>
+        <Catalog>SET_CATALOG_NAME</Catalog>
+        <Cube>internet_sales</Cube>
+        <Format>Tabular</Format>
+      </PropertyList></Properties>
+    </Execute>
+  </soap:Body>
+</soap:Envelope>

@@ -1,0 +1,2 @@
+stage,order,users_min,users_max,ramp_up_sec,hold_sec,think_min_sec,think_max_sec,target_qpm_min,target_qpm_max,purpose
+smoketest,0,10,10,15,15,0,0,0,0,10 users x 3 loops of the smallest recorded query (30 total) - quick pipeline validation

@@ -1,0 +1,7 @@
+stage,order,users_min,users_max,ramp_up_sec,hold_sec,think_min_sec,think_max_sec,target_qpm_min,target_qpm_max,plan_file,purpose
+loadtest-1u,0,1,1,1,0,0.75,0.75,0,0,loadtest-1u-allqueries.jmx,1 user x all recorded queries - single-user baseline: constant 750ms pause before each query
+loadtest-10u,1,10,10,10,0,0.75,0.75,0,0,loadtest-10u-allqueries.jmx,10 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query
+loadtest-30u,2,30,30,30,0,0.75,0.75,0,0,loadtest-30u-allqueries.jmx,30 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query
+loadtest-50u,3,50,50,50,0,0.75,0.75,0,0,loadtest-50u-allqueries.jmx,50 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query
+loadtest,4,100,100,100,0,0.75,0.75,0,0,loadtest-100u-allqueries.jmx,100 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query
+loadtest-100u-burst,5,100,100,3,0,0.75,0.75,0,0,loadtest-100u-burst.jmx,100 users x all recorded queries each - burst arrival: all users start within 3s (-JRampUpSeconds) + constant 750ms pause before each query

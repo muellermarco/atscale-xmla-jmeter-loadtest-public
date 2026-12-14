@@ -1,0 +1,26 @@
+# scripts/ — one folder per workflow step
+
+Folders are numbered in the order a run happens. Run everything from the
+repo root; every script finds `config/.env` and the repo folders itself.
+macOS/Linux and Windows are separate folders where the script is platform
+specific (`4-run/mac`, `4-run/windows`, `1-setup/windows`); the Python
+scripts run on both (`python3` on macOS/Linux, `python` on Windows).
+
+| Step | Folder | Scripts | When |
+|---|---|---|---|
+| Setup | `1-setup/` | `discover-target.py` lists the catalog and model names and ids for `config/.env`. `export-queries.py` exports a new query set to `queries/1-extracted/<set>/`. `windows/*.ps1` are one-off XMLA discovery and DAX envelope probes from debugging SOAP Faults. | Once per target instance |
+| Convert | `2-convert/` | `convert-queries.py` turns a delivered query export (CSV or JSON) into replayable XMLA envelopes under `queries/2-converted/<set>/` | Only when the query set changes |
+| Generate | `3-generate/` | `generate-jmx.py` builds the `.jmx` plans of a set from `queries/2-converted/<set>/` into `queries/3-ready/jmeter/<set>/` (`--all-stages` = every scale in one call); `generate-postman.py` rebuilds the set's Postman collection from a plan | Only when the query set or plans change; the committed plans are ready to run |
+| Run | `4-run/mac/`, `4-run/windows/` | `run-test.sh` / `run-test.bat` run one plan headless and then call step 5 automatically. `open-in-gui.*` opens a plan in the JMeter GUI for inspection. `run-test-with-bodies.bat` is a Windows debug run that keeps response bodies and skips the report. | Every run, this is the one command |
+| Report | `5-report/` | `process-results.py` = diagnose + report + archive in one go (called by the run scripts, re-runnable by hand). `fetch-query-diagnostics.py` and `build-report.py` are the two halves it calls. `baseline-query-volume.py` is a separate usage sanity check. | Automatic after a run; by hand to rebuild or to add diagnostics later |
+| Shared | `lib/` | `_env.py`, the `.env` loader and auth header helper every Python script imports; `_paths.py`, the query-set folders (`--set`, else `QUERY_SET` in `config/.env`) | Not run directly |
+
+The normal day: fill in `config/.env` once, then
+
+```bash
+scripts/4-run/mac/run-test.sh queries/3-ready/jmeter/<set>/loadtest-100u-allqueries.jmx
+```
+
+(Windows: `scripts\4-run\windows\run-test.bat queries\3-ready\jmeter\<set>\loadtest-100u-allqueries.jmx`).
+The finished run, reports included, lands in `results-archive/<timestamp>_<set>_<plan>/`.
+The full step-by-step, with every option, is in the repo README.

@@ -1,0 +1,93 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>AtScale load test -- executive summary</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface-1: #fcfcfb; --page-plane: #f9f9f7; --text-primary: #0b0b0b;
+  --text-secondary: #52514e; --text-muted: #898781; --gridline: #e1e0d9;
+  --baseline: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --pass-bg: #e5f3ea; --pass-text: #1a7a41; --fail-bg: #fbe9e9; --fail-text: #b3261e;
+  --info-bg: #fdf3d9; --info-text: #8a6400; --accent: #1d3f6e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --page-plane: #0d0d0d; --text-primary: #ffffff;
+    --text-secondary: #c3c2b7; --text-muted: #898781; --gridline: #2c2c2a;
+    --baseline: #383835; --border: rgba(255,255,255,0.10);
+    --pass-bg: #16321f; --pass-text: #6fcf91; --fail-bg: #3a1414; --fail-text: #f28b82;
+    --info-bg: #3a2f0d; --info-text: #f0c419; --accent: #7fa8de;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-plane); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text-primary); }
+.viz-root { max-width: 900px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+h1 { font-size: 1.6rem; margin: 0 0 0.5rem; color: var(--accent); }
+h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
+.meta { color: var(--text-secondary); font-size: 0.88rem; margin-bottom: 1rem; line-height: 1.5; }
+.banner { border: 2px solid var(--text-primary); border-radius: 6px; padding: 14px 20px; font-size: 1.3rem; font-weight: 700; margin: 1rem 0 1.25rem; }
+.banner.PASS { border-color: var(--pass-text); color: var(--pass-text); }
+.banner.FAIL { border-color: var(--fail-text); color: var(--fail-text); }
+.caveat { color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 1.5rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 1.5rem; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.tile .label { font-size: 0.78rem; color: var(--text-secondary); }
+.tile .value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0; }
+.tile .sub { font-size: 0.76rem; color: var(--text-muted); }
+p.stat-line { color: var(--text-secondary); font-size: 0.88rem; }
+table.sla { border-collapse: collapse; width: 100%; margin: 0.75rem 0 1.5rem; font-size: 0.88rem; }
+table.sla th, table.sla td { border: 1px solid var(--gridline); padding: 8px 10px; text-align: left; }
+table.sla th { background: var(--surface-1); color: var(--text-secondary); }
+table.sla td.status { font-weight: 700; }
+table.sla tr.MET td.status { background: var(--pass-bg); color: var(--pass-text); }
+table.sla tr.NOTMET td.status { background: var(--fail-bg); color: var(--fail-text); }
+table.sla tr.INFO td.status { background: var(--info-bg); color: var(--info-text); }
+table.model { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; font-size: 0.88rem; }
+table.model th, table.model td { border: 1px solid var(--gridline); padding: 6px 10px; text-align: left; }
+table.model th { background: var(--surface-1); color: var(--text-secondary); }
+.chart-card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 8px 8px; }
+svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.axis-label { fill: var(--text-muted); font-size: 11px; }
+.grid-line { stroke: var(--gridline); stroke-width: 1; }
+.baseline { stroke: var(--baseline); stroke-width: 1; }
+.curve { fill: none; stroke: var(--accent); stroke-width: 2; }
+ul.failures, ul.audit { font-size: 0.88rem; color: var(--text-secondary); padding-left: 1.2rem; }
+ul.audit li { margin-bottom: 0.5rem; }
+</style></head>
+<body><div class="viz-root">
+<h1>AtScale semantic layer -- load test</h1>
+<div class="meta">
+Endpoint: <code>https://<host>/engine/xmla/<token></code><br>
+Model/catalog: <code></code> &middot; Run window: 2026-12-07T09:30:00Z &rarr; 2026-12-07T09:30:16Z &middot; Measured span 14.3 s<br>
+Pacing: constant 0.75s pause before each query (TPC-DS-benchmark style: nearly every thread stays in flight)
+</div>
+<div class="banner FAIL">FAIL</div>
+<div class="caveat">Decision applies only to the recorded workload, endpoint, pacing and SLA thresholds below. Review workload provenance (which queries, which catalog/model) before using this for approval.</div>
+<div class="tiles"><div class="tile"><div class="label">Success rate</div><div class="value">100.00%</div><div class="sub">40 / 40</div></div><div class="tile"><div class="label">P95 / P99 (all outcomes)</div><div class="value">940 ms</div><div class="sub">P99 1,130 ms</div></div><div class="tile"><div class="label">Successful throughput</div><div class="value">2.80 q/s</div><div class="sub">All completions 2.80 q/s</div></div><div class="tile"><div class="label">Requests in flight</div><div class="value">4 peak</div><div class="sub">1.7 mean, 10 threads active at peak</div></div></div>
+<p class="stat-line">Successful-only P95: 940 ms &middot; HTTP attempts: 40 &middot; Matched to AtScale diagnostics: 0 / 40</p>
+
+<h2>SLA assessment</h2>
+<table class="sla"><tr><th>Metric</th><th>Observed</th><th>Requirement</th><th>Status</th></tr><tr class="MET"><td>Sample size</td><td>40</td><td>>= 1</td><td class="status">MET</td></tr><tr class="MET"><td>Success rate</td><td>100.00%</td><td>>= 99.00%</td><td class="status">MET</td></tr><tr class="MET"><td>P95 latency (all outcomes)</td><td>940 ms</td><td><= 5,000 ms</td><td class="status">MET</td></tr><tr class="MET"><td>P99 latency (all outcomes)</td><td>1,130 ms</td><td><= 10,000 ms</td><td class="status">MET</td></tr><tr class="NOTMET"><td>Successful throughput</td><td>2.80 q/s</td><td>>= 10.00 q/s</td><td class="status">NOT MET</td></tr><tr class="INFO"><td>Peak requests in flight</td><td>4</td><td>informational</td><td class="status">INFO</td></tr><tr class="INFO"><td>Mean requests in flight</td><td>1.7</td><td>informational</td><td class="status">INFO</td></tr><tr class="INFO"><td>Peak active threads (allThreads)</td><td>10</td><td>informational</td><td class="status">INFO</td></tr><tr class="NOTMET"><td>Monitoring coverage</td><td>0.00%</td><td>>= 90.00%</td><td class="status">NOT MET</td></tr><tr class="INFO"><td>Cache-hit ratio (known only)</td><td>n/a</td><td>informational</td><td class="status">INFO</td></tr></table>
+
+<h2>Response-time percentile curve</h2>
+<div class="chart-card"><svg viewBox="0 0 820 320" width="100%" role="img" aria-label="Response time percentile curve"><line x1="70" y1="280.0" x2="804" y2="280.0" class="grid-line"/><text x="62" y="280.0" class="axis-label" text-anchor="end" dominant-baseline="middle">0 ms</text><line x1="70" y1="217.5" x2="804" y2="217.5" class="grid-line"/><text x="62" y="217.5" class="axis-label" text-anchor="end" dominant-baseline="middle">297 ms</text><line x1="70" y1="155.0" x2="804" y2="155.0" class="grid-line"/><text x="62" y="155.0" class="axis-label" text-anchor="end" dominant-baseline="middle">593 ms</text><line x1="70" y1="92.5" x2="804" y2="92.5" class="grid-line"/><text x="62" y="92.5" class="axis-label" text-anchor="end" dominant-baseline="middle">890 ms</text><line x1="70" y1="30.0" x2="804" y2="30.0" class="grid-line"/><text x="62" y="30.0" class="axis-label" text-anchor="end" dominant-baseline="middle">1,186 ms</text><line x1="70" y1="280.0" x2="804" y2="280.0" class="baseline"/><text x="70.0" y="298.0" class="axis-label" text-anchor="middle">0</text><text x="437.0" y="298.0" class="axis-label" text-anchor="middle">50</text><text x="804.0" y="298.0" class="axis-label" text-anchor="middle">100</text><text x="437.0" y="314" class="axis-label" text-anchor="middle">Percentile</text><path d="M70.0,222.3 L88.8,214.3 L107.6,208.8 L126.5,202.5 L145.3,198.2 L164.1,197.4 L182.9,195.3 L201.7,194.0 L220.6,193.8 L239.4,193.8 L258.2,182.9 L277.0,181.4 L295.8,176.5 L314.7,173.8 L333.5,173.0 L352.3,170.9 L371.1,170.6 L389.9,162.8 L408.8,156.5 L427.6,155.1 L446.4,153.8 L465.2,150.2 L484.1,146.4 L502.9,144.1 L521.7,143.5 L540.5,143.3 L559.3,128.5 L578.2,128.3 L597.0,116.7 L615.8,115.9 L634.6,111.4 L653.4,111.2 L672.3,102.8 L691.1,97.3 L709.9,95.8 L728.7,93.7 L747.5,87.0 L766.4,81.9 L785.2,46.5 L804.0,41.9" class="curve"/><text x="70" y="20" class="axis-label">1,186.50 ms (top of scale)</text></svg></div>
+<p class="stat-line">All measured requests, including failures; exact nearest-rank percentiles.</p>
+
+<h2>Model coverage</h2>
+<table class='model'><tr><th>Model</th><th>Executions</th><th>Success</th><th>P95</th></tr><tr><td></td><td>40</td><td>100.00%</td><td>940 ms</td></tr></table>
+
+<h2>Failures</h2>
+<p>No failures.</p>
+
+<h2>Interpretation and audit</h2>
+
+<ul class="audit">
+<li>Protocol: MDX/DAX statements sent as XMLA SOAP <code>Execute</code> requests against the AtScale endpoint configured in <code>config/.env</code>. There is no separate SQL/REST path in this harness -- every number here is from the XMLA client call itself.</li>
+<li>Concurrency model: a plain JMeter <code>ThreadGroup</code> -- each thread is one independent virtual user running its assigned queries sequentially (waiting for each response before sending the next), pausing a think time before each query. Pacing for this run, read back from the plan's thread-group name in results.jtl: <strong>constant 0.75s pause before each query (TPC-DS-benchmark style: nearly every thread stays in flight)</strong>. There is no client-side circuit breaker, bounded dispatch queue, or admission control; a failed request does not suppress a thread's later iterations.</li>
+<li>Latency shown is JMeter's <code>elapsed</code> time: full request send through response received, including AtScale-side processing and network/gateway time. It excludes the think time and JMeter's own startup/ramp-up delay before a thread's first request.</li>
+<li>"Requests in flight" is computed from each request's own start and end time -- the concurrency the server actually saw. "Active threads" is JMeter's <code>allThreads</code>: how many virtual users were alive; with think time most of them are pausing at any instant, so it is an upper bound on load, not a measure of it, and neither is independent proof of simultaneous execution on the AtScale engine itself.</li>
+<li>Cache-hit ratio and monitoring coverage come from joining results.jtl to AtScale's own Query Monitor Data endpoint (query-diagnostics.jsonl) by exact <code>queryId</code>; a sample with no match (endpoint not reachable, or run before fetch-query-diagnostics.py) is excluded from the cache-hit denominator, not counted as a miss.</li>
+<li>This report is not signed or checksummed -- the underlying evidence is results.jtl, query-diagnostics.jsonl, and run-window.json under results/, readable and re-derivable directly.</li>
+</ul>
+
+</div></body></html>

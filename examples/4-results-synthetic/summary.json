@@ -1,0 +1,173 @@
+{
+  "meta": {
+    "xmla_endpoint": "https://<host>/engine/xmla/<token>",
+    "api_base": "",
+    "model": "",
+    "start": "2026-12-07T09:30:00Z",
+    "end": "2026-12-07T09:30:16Z",
+    "pacing": "constant 0.75s pause before each query (TPC-DS-benchmark style: nearly every thread stays in flight)",
+    "join_mode": "queryId"
+  },
+  "stages": [
+    {
+      "stage": "loadtest-10u",
+      "purpose": "10 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query",
+      "users_max": 10,
+      "target_qpm_min": 0,
+      "target_qpm_max": 0,
+      "achieved_qpm": 167.98488136067755,
+      "sample_count": 40,
+      "p50": 599.0,
+      "p95": 940.0,
+      "p99": 1130.0,
+      "error_rate": 0.0,
+      "slo_ms": 15000,
+      "cache_dominant": false,
+      "passed": true,
+      "cache_hit_rate": null,
+      "phases": {
+        "Inbound Query": {
+          "avg": null,
+          "p95": null
+        },
+        "Planning": {
+          "avg": null,
+          "p95": null
+        },
+        "Outbound": {
+          "avg": null,
+          "p95": null
+        },
+        "Result Processing": {
+          "avg": null,
+          "p95": null
+        }
+      },
+      "atscale_total_avg": null,
+      "atscale_total_p95": null,
+      "warehouse_wait_avg": null,
+      "warehouse_wait_p95": null,
+      "diag_count": 0
+    },
+    {
+      "stage": "loadtest-30u",
+      "purpose": "30 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query",
+      "users_max": 30,
+      "target_qpm_min": 0,
+      "target_qpm_max": 0,
+      "achieved_qpm": 0.0,
+      "sample_count": 0,
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "error_rate": null,
+      "slo_ms": 15000,
+      "cache_dominant": false,
+      "passed": false,
+      "cache_hit_rate": null,
+      "phases": {
+        "Inbound Query": {
+          "avg": null,
+          "p95": null
+        },
+        "Planning": {
+          "avg": null,
+          "p95": null
+        },
+        "Outbound": {
+          "avg": null,
+          "p95": null
+        },
+        "Result Processing": {
+          "avg": null,
+          "p95": null
+        }
+      },
+      "atscale_total_avg": null,
+      "atscale_total_p95": null,
+      "warehouse_wait_avg": null,
+      "warehouse_wait_p95": null,
+      "diag_count": 0
+    },
+    {
+      "stage": "loadtest-50u",
+      "purpose": "50 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query",
+      "users_max": 50,
+      "target_qpm_min": 0,
+      "target_qpm_max": 0,
+      "achieved_qpm": 0.0,
+      "sample_count": 0,
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "error_rate": null,
+      "slo_ms": 15000,
+      "cache_dominant": false,
+      "passed": false,
+      "cache_hit_rate": null,
+      "phases": {
+        "Inbound Query": {
+          "avg": null,
+          "p95": null
+        },
+        "Planning": {
+          "avg": null,
+          "p95": null
+        },
+        "Outbound": {
+          "avg": null,
+          "p95": null
+        },
+        "Result Processing": {
+          "avg": null,
+          "p95": null
+        }
+      },
+      "atscale_total_avg": null,
+      "atscale_total_p95": null,
+      "warehouse_wait_avg": null,
+      "warehouse_wait_p95": null,
+      "diag_count": 0
+    },
+    {
+      "stage": "loadtest",
+      "purpose": "100 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query",
+      "users_max": 100,
+      "target_qpm_min": 0,
+      "target_qpm_max": 0,
+      "achieved_qpm": 0.0,
+      "sample_count": 0,
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "error_rate": null,
+      "slo_ms": 15000,
+      "cache_dominant": false,
+      "passed": false,
+      "cache_hit_rate": null,
+      "phases": {
+        "Inbound Query": {
+          "avg": null,
+          "p95": null
+        },
+        "Planning": {
+          "avg": null,
+          "p95": null
+        },
+        "Outbound": {
+          "avg": null,
+          "p95": null
+        },
+        "Result Processing": {
+          "avg": null,
+          "p95": null
+        }
+      },
+      "atscale_total_avg": null,
+      "atscale_total_p95": null,
+      "warehouse_wait_avg": null,
+      "warehouse_wait_p95": null,
+      "diag_count": 0
+    }
+  ]
+}

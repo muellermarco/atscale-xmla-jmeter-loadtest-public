@@ -1,0 +1,2 @@
+"connection.pool.warming.connOpenTimeout": "60 seconds"
+"connection.pool.minIdleConnections": 50

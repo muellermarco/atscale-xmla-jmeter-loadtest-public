@@ -1,0 +1,38 @@
+{
+  "archived_at": "2026-12-07T09:24:08Z",
+  "plan": "examples/3-ready/jmeter/loadtest-10u-allqueries.jmx",
+  "label": "synthetic",
+  "stage_id": "loadtest-10u",
+  "stages_csv": "config/stages/stages-loadtest-allqueries.csv",
+  "run_window": {
+    "start": "2026-12-07T09:30:00Z",
+    "end": "2026-12-07T09:30:16Z"
+  },
+  "xmla_host": "https://<host>",
+  "catalog": "",
+  "model": "",
+  "diagnostics": "skipped",
+  "report": "built",
+  "headline": {
+    "executive_summary": {
+      "overall_pass": false,
+      "success_rate": 1.0,
+      "p95_all_ms": 940.0,
+      "p99_all_ms": 1130.0,
+      "throughput_success_qps": 2.7997480226779587,
+      "cache_hit_rate": null,
+      "monitoring_coverage": 0.0
+    }
+  },
+  "files": [
+    "atscale-dashboard.html",
+    "executive-summary.html",
+    "executive-summary.json",
+    "results.jtl",
+    "run-window.json",
+    "summary-report.html",
+    "summary-report.md",
+    "summary.json",
+    "jmeter-dashboard/ (JMeter HTML dashboard)"
+  ]
+}
