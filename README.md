@@ -75,7 +75,7 @@ You also need:
 - The catalog name and the model name the queries target.
 - For the query export: admin access to the Keycloak realm of AtScale, or an admin who gives you one client secret (see [Get the engine client secret](#get-the-engine-client-secret)).
 
-For Windows, the repository includes Eclipse Temurin JRE 21 and Apache JMeter 5.6.3 under `vendor/` (see `vendor/README.md`). The Windows scripts were written on macOS and are not yet tested on a Windows machine.
+For Windows, the repository includes Eclipse Temurin JRE 21 and Apache JMeter 5.6.3 under `vendor/` (see `vendor/README.md`). The Windows scripts are tested on a Windows machine.
 
 ## Make your own copy
 
