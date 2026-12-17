@@ -14,6 +14,18 @@
             <stringProp name="Argument.desc">XMLA URL incl. token -- run-test.sh/.bat pass it from config/.env</stringProp>
             <stringProp name="Argument.metadata">=</stringProp>
           </elementProp>
+          <elementProp name="QueryTimeoutSec" elementType="Argument">
+            <stringProp name="Argument.name">QueryTimeoutSec</stringProp>
+            <stringProp name="Argument.value">${__P(QueryTimeoutSec,300)}</stringProp>
+            <stringProp name="Argument.desc">Seconds before a query fails with a timeout (SQL queryTimeout); override with -JQueryTimeoutSec=N</stringProp>
+            <stringProp name="Argument.metadata">=</stringProp>
+          </elementProp>
+          <elementProp name="QueryTimeoutMs" elementType="Argument">
+            <stringProp name="Argument.name">QueryTimeoutMs</stringProp>
+            <stringProp name="Argument.value">${__jexl3(${__P(QueryTimeoutSec,300)} * 1000)}</stringProp>
+            <stringProp name="Argument.desc">The same timeout in ms (XMLA response timeout), computed from QueryTimeoutSec</stringProp>
+            <stringProp name="Argument.metadata">=</stringProp>
+          </elementProp>
           <elementProp name="CatalogName" elementType="Argument">
             <stringProp name="Argument.name">CatalogName</stringProp>
             <stringProp name="Argument.value">${__P(CatalogName,SET_CATALOG_NAME)}</stringProp>
@@ -116,7 +128,7 @@ FROM [${ModelName}]&lt;/Statement&gt;&lt;/Command&gt;
           <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
           <stringProp name="HTTPSampler.embedded_url_re"></stringProp>
           <stringProp name="HTTPSampler.connect_timeout"></stringProp>
-          <stringProp name="HTTPSampler.response_timeout"></stringProp>
+          <stringProp name="HTTPSampler.response_timeout">${QueryTimeoutMs}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
 
@@ -194,7 +206,7 @@ FROM [${ModelName}]&lt;/Statement&gt;&lt;/Command&gt;
           <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
           <stringProp name="HTTPSampler.embedded_url_re"></stringProp>
           <stringProp name="HTTPSampler.connect_timeout"></stringProp>
-          <stringProp name="HTTPSampler.response_timeout"></stringProp>
+          <stringProp name="HTTPSampler.response_timeout">${QueryTimeoutMs}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
 
@@ -274,7 +286,7 @@ SUMMARIZECOLUMNS(
           <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
           <stringProp name="HTTPSampler.embedded_url_re"></stringProp>
           <stringProp name="HTTPSampler.connect_timeout"></stringProp>
-          <stringProp name="HTTPSampler.response_timeout"></stringProp>
+          <stringProp name="HTTPSampler.response_timeout">${QueryTimeoutMs}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
 
@@ -355,7 +367,7 @@ SUMMARIZECOLUMNS(
           <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
           <stringProp name="HTTPSampler.embedded_url_re"></stringProp>
           <stringProp name="HTTPSampler.connect_timeout"></stringProp>
-          <stringProp name="HTTPSampler.response_timeout"></stringProp>
+          <stringProp name="HTTPSampler.response_timeout">${QueryTimeoutMs}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
 

@@ -84,6 +84,7 @@ import importlib.util
 
 REPO_ROOT = _env.REPO_ROOT
 STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages.csv"
+DEFAULT_QUERY_TIMEOUT_SEC = 300
 LOADTEST_STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages-loadtest-allqueries.csv"
 DEFAULT_PLAN_NAME = "loadtest-100u-allqueries.jmx"
 
@@ -267,7 +268,7 @@ def _http_sampler(recorded_dir_rel: str = "queries/2-converted", body: str | Non
           <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
           <stringProp name="HTTPSampler.embedded_url_re"></stringProp>
           <stringProp name="HTTPSampler.connect_timeout"></stringProp>
-          <stringProp name="HTTPSampler.response_timeout"></stringProp>
+          <stringProp name="HTTPSampler.response_timeout">${{QueryTimeoutMs}}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
 {_gaussian_timer_placeholder()}
@@ -290,7 +291,7 @@ def _jdbc_sampler(query: str, name: str) -> str:
           <stringProp name="query">{escape(query)}</stringProp>
           <stringProp name="queryArguments"></stringProp>
           <stringProp name="queryArgumentsTypes"></stringProp>
-          <stringProp name="queryTimeout"></stringProp>
+          <stringProp name="queryTimeout">${{QueryTimeoutSec}}</stringProp>
           <stringProp name="queryType">Select Statement</stringProp>
           <stringProp name="resultSetHandler">Count Records</stringProp>
           <stringProp name="resultSetMaxRows"></stringProp>
@@ -528,6 +529,9 @@ def _wrap_test_plan(thread_groups_xml: str, extra_udvs: list[tuple[str, str, str
     )
     listeners = _listener("ViewResultsFullVisualizer", "View Results Tree") + _listener("SummaryReport", "Summary Report")
     udvs = _udv("XMLA_ENDPOINT", "${__P(XMLA_ENDPOINT,)}", "XMLA URL incl. token -- run-test.sh/.bat pass it from config/.env")
+    # A query that runs longer fails with a timeout instead of blocking its user for the rest of the run.
+    udvs += _udv("QueryTimeoutSec", f"${{__P(QueryTimeoutSec,{DEFAULT_QUERY_TIMEOUT_SEC})}}", "Seconds before a query fails with a timeout (SQL queryTimeout); override with -JQueryTimeoutSec=N")
+    udvs += _udv("QueryTimeoutMs", f"${{__jexl3(${{__P(QueryTimeoutSec,{DEFAULT_QUERY_TIMEOUT_SEC})}} * 1000)}}", "The same timeout in ms (XMLA response timeout), computed from QueryTimeoutSec")
     udvs += "".join(_udv(n, v, d) for n, v, d in extra_udvs)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
