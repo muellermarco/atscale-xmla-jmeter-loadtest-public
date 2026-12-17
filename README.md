@@ -13,6 +13,7 @@ AtScale provides this repository as sample code, as is, without warranty or supp
 
 ## Contents
 
+- [Quick start](#quick-start)
 - [How the test works](#how-the-test-works)
 - [Requirements](#requirements)
 - [Make your own copy](#make-your-own-copy)
@@ -27,6 +28,84 @@ AtScale provides this repository as sample code, as is, without warranty or supp
 - [Reference: plans, pacing and diagnostics](#reference-plans-pacing-and-diagnostics)
 - [Repository layout](#repository-layout)
 - [Disclaimer](#disclaimer)
+
+## Quick start
+
+This path is for the person who runs the test, on Windows, macOS or Linux. It needs no git and no installation on Windows. The `loadtest` command calls the numbered scripts that the rest of this README describes; they still work on their own.
+
+On Windows, type `loadtest.bat`. On macOS and Linux, type `./loadtest.sh`. The steps below write `loadtest`.
+
+1. Download the repository as a ZIP file (button `Code`, then `Download ZIP`) and unzip it.
+
+   Keep the folder private: it will hold query text from your models. To get updates through git, see [Make your own copy](#make-your-own-copy).
+2. Open a terminal in the folder. On Windows, type `cmd` in the address bar of File Explorer.
+3. Run `loadtest init` and answer the questions.
+
+   Result: `config/.env` with your host, tokens, models, stages and result goals. The secrets show only masked.
+4. Run `loadtest check`.
+
+   Result: every line says PASS. If a line says FAIL, do the fix in the line under it and run the check again.
+5. Run `loadtest export`.
+
+   Result: a new query set and the file `queries/1-extracted/<set>/review.csv`.
+6. Open `review.csv` in Excel. Set `keep` to `no` for queries that are not real user traffic, then save the file as CSV.
+
+   The export already marks queries from the AtScale MCP server, `LIMIT 1` probes and single executions as `no`. The `reason` column says why.
+7. Run `loadtest prepare`.
+
+   Result: one JMeter plan per stage in `LOADTEST_USERS`.
+8. Run `loadtest smoke`.
+
+   Result: 1 user sends every query once, and the report opens with the goals verdict.
+9. Run `loadtest run` to list the stages, then run one stage, for example `loadtest run 10u`.
+10. Run `loadtest share` and send the ZIP file from `share/` to your AtScale contact.
+
+`loadtest status` shows where you are and the next command. Every command has `--help`.
+
+On Windows, `loadtest.bat` uses Python 3.10 or later if one is installed. Otherwise it unpacks the bundled Python from `vendor/` into `vendor/python/` the first time. Java and JMeter are bundled too. `loadtest.bat` is not yet tested on a Windows machine.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `loadtest init` | Asks for the host, the API token, the XMLA URL and the optional SQL and query text credentials. Lists the catalogs and models that the token can see; you pick them by number. Writes `config/.env` after a masked preview |
+| `loadtest check` | Checks Python, Java and JMeter, `config/.env`, the API token, the query text access, the catalog and model names, and sends one probe query per model on XMLA and SQL, with a 60 s timeout. `smoke` and `run` call it first; `--skip-check` turns that off |
+| `loadtest export` | Exports the query log into a new query set (name: date and time, or `--name`) and writes `review.csv`. Options: `--days`, `--start`, `--end`, `--models`; more options of `export-queries.py` after `--` |
+| `loadtest sets` | Lists the query sets with export date, query window, queries, targets, prepared stages and runs |
+| `loadtest use <set>` | Makes a set the current one (`QUERY_SET` in `config/.env`). Every command also takes `--set <set>` for one call |
+| `loadtest merge <set> <set> ...` | Combines sets into a new one: the same statement is counted once, with the executions added up. The review decisions carry over |
+| `loadtest prepare` | Converts the queries with `keep=yes` and creates one plan per stage. `--users 1,50` overrides `LOADTEST_USERS` once |
+| `loadtest smoke` | Runs the 1-user stage |
+| `loadtest run <stage>` | Runs one stage, then fetches the diagnostics, builds the report and archives the run. Without a stage, it lists the stages |
+| `loadtest report [<run folder>]` | Builds the report of an archived run again, for example after a change of `LOADTEST_GOALS` |
+| `loadtest share` | Writes a ZIP file to `share/` with the reports and the timings of the current set's runs. `--all` takes every set, `--anonymize` replaces catalog and model names |
+| `loadtest status` | Shows the current set, what is done and the next command |
+
+### Stages, goals and timeouts
+
+These keys in `config/.env` control the test. `loadtest init` writes the first two.
+
+| Key | Example | Meaning |
+|---|---|---|
+| `LOADTEST_USERS` | `1,10,30,50,100` | The stages `prepare` creates, one plan each. Add `b` for a burst start, for example `100b`: all users start within 3 s. The 1-user stage is always created. Empty: `1,10,30,50,100,100b` |
+| `LOADTEST_GOALS` | `p95<=5s, errors<=1%` | The result goals. Metrics: `median`, `p90`, `p95`, `p99`, `max` (in `s` or `ms`), `errors` (in %), `qpm` (successful queries per minute). Empty: `loadtest run` gives no verdict, and the executive summary checks its built-in default thresholds |
+| `LOADTEST_GOALS_<STAGE>` | `LOADTEST_GOALS_100U=p95<=8s` | Goals for one stage, on top of `LOADTEST_GOALS`. `<STAGE>` is the stage name in capitals, for example `100U` or `100B` |
+| `LOADTEST_RAMP_SEC_PER_USER` | `1` | Seconds between two user starts (default 1) |
+| `LOADTEST_THINK_SEC` | `0.75` | Pause before each query (default 0.75 s) |
+
+The goals are checked on all samples of the stage. The report also shows how many distinct queries meet each latency goal on their own, names the 5 slowest that miss it, and gives a verdict per model in a run with several models. A missed goal is a result, not an error: `loadtest run` ends with exit code 0. With `--strict`, it ends with exit code 3, for use in scripts.
+
+Each query has a timeout of 300 s. A query that takes longer fails with a timeout error and the user goes on with the next query, so one hanging query cannot stop the run. Change it with `loadtest run <stage> --timeout <seconds>`.
+
+From 50 users, `loadtest run` shows how many queries it will send and asks for a yes. `--yes` skips the question.
+
+### Several exports
+
+Each export is its own query set, so exports from different days stay side by side. A new export becomes the current set; `loadtest use <set>` switches back. A new export takes over the keep or no decision for every query that you already reviewed in an earlier set. A query has the same id in every export, because the id comes from the statement text.
+
+### What `share` sends
+
+The ZIP file contains, for each run: the reports (HTML, Markdown and JSON), `run-info.json`, `run-window.json` with the XMLA host only, `results.jtl` and `query-diagnostics.jsonl` without query text fields. It also contains the `set.json` of each set, with the export window and the models. It does not contain plans, exports, `review.csv`, `config/.env` or the JMeter dashboard. Before it writes the file, `share` searches every file for the tokens and passwords of `config/.env`, and stops if it finds one.
 
 ## How the test works
 
@@ -68,7 +147,7 @@ By default every virtual user sends every query of the set once, in a fixed orde
 | PostgreSQL JDBC driver | 42.7.15 | Only for SQL queries. Bundled in `vendor/jdbc/` for every OS |
 | Java | 11 or later | Needed by JMeter. Windows: bundled, see below |
 | Apache JMeter | 5.6 or later | Tested with 5.6.3. Windows: bundled, see below. No plugins needed |
-| Python | 3.10 or later | Standard library only, no `pip install` |
+| Python | 3.10 or later | Standard library only, no `pip install`. Windows: bundled, `loadtest.bat` unpacks it |
 | Postman or newman | any current | Optional, for single queries by hand |
 
 You also need:
@@ -656,11 +735,14 @@ scripts/4-run/windows/           run-test.bat, open-in-gui.bat, run-test-with-bo
 scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-diagnostics.py, build-report.py, baseline-query-volume.py
 scripts/lib/                     shared .env and query set helpers, sql_properties.py (SQL settings for JMeter)
 scripts/new-customer-repo.sh     creates your private copy on GitHub
+scripts/loadtest.py              the loadtest command (Quick start); its modules are scripts/lib/lt_*.py
+loadtest.bat, loadtest.sh        launchers for scripts/loadtest.py
 examples/                        example input and output of each step (see examples/README.md)
 tests/                           unit tests: python3 -m unittest discover -s tests
 vendor/                          Java and JMeter for Windows, PostgreSQL JDBC driver for every OS (see vendor/README.md)
 results/                         the latest run (not committed)
 results-archive/                 one folder per run (not committed in this repository)
+share/                           bundles from loadtest share (not committed)
 engine-settings.txt              AtScale engine settings of our reference runs
 docs/img/                        images for this README
 ```
