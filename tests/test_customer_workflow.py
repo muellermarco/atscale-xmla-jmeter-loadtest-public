@@ -450,6 +450,16 @@ class ProcessResults(unittest.TestCase):
         self.assertEqual(process.query_set_of(Path("queries/3-ready/jmeter/s1/p.jmx")), "s1")
         self.assertIsNone(process.query_set_of(Path("p.jmx")))
 
+    def test_default_stage_files_exist(self):
+        self.assertTrue(process.STAGES_LOADTEST.is_file())
+        self.assertTrue(process.STAGES_SMOKETEST.is_file())
+
+    def test_old_run_info_stages_path_falls_back(self):
+        # Runs archived before config/stages/ moved to scripts/defaults/.
+        old = lt_run._recorded_stages_csv("config/stages/stages-smoketest.csv")
+        self.assertEqual(old, process.STAGES_SMOKETEST)
+        self.assertEqual(lt_run._recorded_stages_csv(None), process.STAGES_LOADTEST)
+
 
 class Cli(unittest.TestCase):
     def test_parser(self):

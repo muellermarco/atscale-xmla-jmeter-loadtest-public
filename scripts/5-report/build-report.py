@@ -35,7 +35,7 @@ import goals as _goals
 
 REPO_ROOT = _env.REPO_ROOT
 RESULTS_DIR = REPO_ROOT / "results"
-STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages.csv"
+STAGES_CSV = REPO_ROOT / "scripts" / "defaults" / "stages-loadtest-allqueries.csv"
 JTL_PATH = RESULTS_DIR / "results.jtl"
 DIAG_PATH = RESULTS_DIR / "query-diagnostics.jsonl"
 RUN_WINDOW_PATH = RESULTS_DIR / "run-window.json"
@@ -1181,7 +1181,7 @@ def main() -> None:
     parser.add_argument("--cache-dominant-threshold", type=float, default=0.5)
     parser.add_argument("--slo-cache-ms", type=int, default=5000, help="P95 SLO for cache-hit-dominant stages")
     parser.add_argument("--slo-passthrough-ms", type=int, default=15000, help="P95 SLO for pass-through-heavy stages")
-    parser.add_argument("--stages-csv", type=Path, default=STAGES_CSV, help="Ramp schedule that was actually run (default: config/stages/stages.csv)")
+    parser.add_argument("--stages-csv", type=Path, default=STAGES_CSV, help="Ramp schedule that was actually run (default: scripts/defaults/stages-loadtest-allqueries.csv)")
     parser.add_argument("--sla-success-rate", type=float, default=0.99, help="Executive summary: minimum success rate, e.g. 0.99 for 99%%")
     parser.add_argument("--sla-p95-ms", type=float, default=5000, help="Executive summary: max P95 latency (all outcomes)")
     parser.add_argument("--sla-p99-ms", type=float, default=10000, help="Executive summary: max P99 latency (all outcomes)")

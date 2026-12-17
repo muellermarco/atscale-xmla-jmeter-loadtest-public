@@ -3,7 +3,7 @@
   "plan": "examples/3-ready/jmeter/loadtest-10u-allqueries.jmx",
   "label": "synthetic",
   "stage_id": "loadtest-10u",
-  "stages_csv": "config/stages/stages-loadtest-allqueries.csv",
+  "stages_csv": "scripts/defaults/stages-loadtest-allqueries.csv",
   "run_window": {
     "start": "2026-12-07T09:30:00Z",
     "end": "2026-12-07T09:30:16Z"

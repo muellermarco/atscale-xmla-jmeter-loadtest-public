@@ -6,7 +6,7 @@ manifest and the selection CSVs go to queries/3-ready/jmeter/<set>/. A bare
 --out file name (no folder) lands in that folder too.
 
 --all-stages builds the whole plan family of the set in one call: one inline
-plan per row of config/stages/stages-loadtest-allqueries.csv that has a
+plan per row of scripts/defaults/stages-loadtest-allqueries.csv that has a
 plan_file, with that row's users, ramp-up and pause, and the cache/aggregate
 switches of add-cache-flags.py. All plans of one call share one query order,
 so Q01..Qnn mean the same query across 1u/10u/.../burst results.
@@ -37,7 +37,7 @@ the .jmx, edits will be overwritten.
     python3 scripts/3-generate/generate-jmx.py --set Internet_Sales_20261209 --all-stages
 
 One "Concurrency Thread Group" (bzm Custom Thread Groups plugin, jpgc-casutg)
-is emitted per row of config/stages/stages.csv. Requires that plugin to be
+is emitted per row of the --stages-csv file. Requires that plugin to be
 installed via the JMeter Plugins Manager (see README) — JMeter will refuse to
 recognize com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup
 without it.
@@ -83,9 +83,8 @@ import _paths
 import importlib.util
 
 REPO_ROOT = _env.REPO_ROOT
-STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages.csv"
 DEFAULT_QUERY_TIMEOUT_SEC = 300
-LOADTEST_STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages-loadtest-allqueries.csv"
+LOADTEST_STAGES_CSV = REPO_ROOT / "scripts" / "defaults" / "stages-loadtest-allqueries.csv"
 DEFAULT_PLAN_NAME = "loadtest-100u-allqueries.jmx"
 
 SOAP_ACTION_EXECUTE = "urn:schemas-microsoft-com:xml-analysis:Execute"
@@ -173,7 +172,7 @@ def write_all_queries_csv(rows: list[dict], out_path: Path, tagged: bool = False
     return len(rows)
 
 
-def load_stages(stages_csv: Path = STAGES_CSV) -> list[dict]:
+def load_stages(stages_csv: Path) -> list[dict]:
     with stages_csv.open() as f:
         stages = list(csv.DictReader(f))
     stages.sort(key=lambda s: int(s["order"]))
@@ -844,7 +843,7 @@ def main() -> None:
     parser.add_argument("--label-default", default="InteractiveRun", help="[inline mode] default for the Label variable")
     parser.add_argument("--set", dest="query_set", default=None, help="Query set: reads queries/2-converted/<set>/, writes queries/3-ready/jmeter/<set>/ (default: QUERY_SET from config/.env)")
     parser.add_argument("--all-stages", action="store_true", help="Build one inline plan (with cache/aggregate switches) per --stages-csv row that has a plan_file. Ignores --mode/--threads/--ramp-up/--think-time/--stage-id/--out.")
-    parser.add_argument("--stages-csv", type=Path, default=None, help="Stage rows: for --all-stages (default config/stages/stages-loadtest-allqueries.csv) or ramp mode (default config/stages/stages.csv)")
+    parser.add_argument("--stages-csv", type=Path, default=None, help="Stage rows: for --all-stages (default scripts/defaults/stages-loadtest-allqueries.csv) or ramp mode (required there)")
     parser.add_argument("--threads", type=int, default=100, help="[loopcount/all-queries mode] concurrent users")
     parser.add_argument("--loops", type=int, default=2, help="[loopcount mode] queries per user (threads x loops = total queries)")
     parser.add_argument("--ramp-up", type=_parse_ramp_up, default=20, metavar="SECONDS|threads", help="seconds to start all threads (default 20), or 'threads' for one second per user -- the ThreadGroup's ramp-up is then ${NumberOfThreads}, so it follows a -JNumberOfThreads override too (the committed loadtest-* plans use this; a plan with a fixed ramp needs --ramp-up N)")
@@ -987,7 +986,9 @@ def main() -> None:
     else:
         selection_csv = qs.jmeter / "query-selection.csv"
         write_selection_csv(rows, args.seed, selection_csv, tagged)
-        stages = load_stages(args.stages_csv or STAGES_CSV)
+        if args.stages_csv is None:
+            parser.error("ramp mode needs --stages-csv (a stages file with ramp rows)")
+        stages = load_stages(args.stages_csv)
         args.out.write_text(render_jmx(stages, recorded_dir_rel, _relpath(selection_csv, out_dir), tagged))
         print(f"{len(stages)} stage(s) -> {args.out}")
 

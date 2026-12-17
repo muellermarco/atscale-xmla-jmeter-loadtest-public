@@ -50,8 +50,8 @@ REPO_ROOT = _env.REPO_ROOT
 SCRIPTS = REPO_ROOT / "scripts" / "5-report"
 RESULTS_DIR = REPO_ROOT / "results"
 ARCHIVE_DIR = REPO_ROOT / "results-archive"
-STAGES_LOADTEST = REPO_ROOT / "config" / "stages" / "stages-loadtest-allqueries.csv"
-STAGES_SMOKETEST = REPO_ROOT / "config" / "stages" / "stages-smoketest.csv"
+STAGES_LOADTEST = REPO_ROOT / "scripts" / "defaults" / "stages-loadtest-allqueries.csv"
+STAGES_SMOKETEST = REPO_ROOT / "scripts" / "defaults" / "stages-smoketest.csv"
 
 REPORT_OUTPUTS = ["summary-report.md", "summary-report.html", "summary.json", "atscale-dashboard.html",
                   "executive-summary.html", "executive-summary.json"]

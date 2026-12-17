@@ -78,7 +78,7 @@ import _env
 
 REPO_ROOT = _env.REPO_ROOT
 RESULTS_DIR = REPO_ROOT / "results"
-STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages.csv"
+STAGES_CSV = REPO_ROOT / "scripts" / "defaults" / "stages-loadtest-allqueries.csv"
 RUN_WINDOW_JSON = RESULTS_DIR / "run-window.json"
 OUT_PATH = RESULTS_DIR / "query-diagnostics.jsonl"
 
@@ -105,9 +105,7 @@ def _parse_ts(ts: str) -> datetime:
 def stage_windows(run_start: datetime, stages_csv: Path = STAGES_CSV) -> list[dict]:
     """Absolute [start, end) window per stage, in stages.csv order, back to back.
 
-    Returns [] if stages_csv doesn't exist (e.g. this repo ships per-scale
-    files like stages-loadtest-allqueries.csv, not a plain stages.csv, and
-    the caller didn't pass --stages-csv) -- stage bucketing is then just
+    Returns [] if stages_csv doesn't exist -- stage bucketing is then just
     skipped (every record's "stage" field is left None) rather than crashing
     the whole diagnostics fetch over a cosmetic field.
     """
@@ -223,7 +221,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=900, help="Seconds to wait for the monitoring endpoint before giving up (default: 900 = 15 minutes)")
     parser.add_argument("--include-query-text", action="store_true", help="Ask the endpoint to include subquery SQL text (larger response, useful for debugging)")
     parser.add_argument("--jtl", type=Path, default=RESULTS_DIR / "results.jtl", help="Where to read atscale_query_id values from, for client-side correlation (default: results/results.jtl)")
-    parser.add_argument("--stages-csv", type=Path, default=STAGES_CSV, help="Ramp schedule that was actually run, for the per-record 'stage' field (default: config/stages/stages.csv, which this repo doesn't actually ship -- pass e.g. config/stages/stages-loadtest-allqueries.csv). Omit entirely to just leave 'stage' unset.")
+    parser.add_argument("--stages-csv", type=Path, default=STAGES_CSV, help="Ramp schedule that was actually run, for the per-record 'stage' field (default: scripts/defaults/stages-loadtest-allqueries.csv). process-results.py passes the file that matches the run.")
     args = parser.parse_args()
 
     _env.load_env()

@@ -404,7 +404,7 @@ This step writes one JMeter plan per scale into `queries/3-ready/jmeter/<set>/`.
 
    Result: the plans for 1, 10, 30, 50 and 100 users and the 100-user burst plan.
 
-`--all-stages` makes one plan for each row of `config/stages/stages-loadtest-allqueries.csv` that has a `plan_file`. All plans of one call use the same query order, so `Q01` is the same query in every plan. The placeholders `SET_CATALOG_NAME` and `SET_MODEL_NAME` keep your real names out of the plan files. The run scripts fill them in from `config/.env`.
+`--all-stages` makes one plan for each row of `scripts/defaults/stages-loadtest-allqueries.csv` that has a `plan_file`. All plans of one call use the same query order, so `Q01` is the same query in every plan. The placeholders `SET_CATALOG_NAME` and `SET_MODEL_NAME` keep your real names out of the plan files. The run scripts fill them in from `config/.env`.
 
 To add a scale, add a row with a new `stage` id and a `plan_file` to the stages file, and run the generator again. Do not edit a `.jmx` file by hand, and do not save a plan from the JMeter GUI. Generate it again instead.
 
@@ -669,7 +669,7 @@ Each plan has one HTTP request per query, with the XMLA request inside the `.jmx
 
 Catalog, model, user count and loop count are JMeter properties. Change them with `-JCatalogName`, `-JModelName`, `-JNumberOfThreads` and `-JNumberOfLoops`, or in `User Defined Variables` in the GUI. The run scripts pass catalog and model from `config/.env`. A plan with several targets has one pair per target instead (`CatalogName_1`, `ModelName_1`, ...), and the run scripts leave those pairs at the plan's defaults. The ramp-up follows the user count, one second per user.
 
-The stage id is part of the thread group name. The report uses it to find the matching row in `config/stages/stages-loadtest-allqueries.csv`.
+The stage id is part of the thread group name. The report uses it to find the matching row in the set's `stages.csv` (written by `loadtest prepare`), or else in `scripts/defaults/stages-loadtest-allqueries.csv`.
 
 To look at a plan in the JMeter GUI, use `scripts/4-run/mac/open-in-gui.sh <plan>` (Windows: `scripts\4-run\windows\open-in-gui.bat`). It passes the endpoint, catalog and model from `config/.env`, so the plan can run from the GUI. Use the GUI only to look at plans and to step through single requests.
 
@@ -714,15 +714,14 @@ The PostgreSQL wire protocol returns no AtScale query id, so SQL requests cannot
 To fetch the diagnostics alone, give the stages file of the plan you ran:
 
 ```bash
-python3 scripts/5-report/fetch-query-diagnostics.py --stages-csv config/stages/stages-loadtest-allqueries.csv
-python3 scripts/5-report/build-report.py --stages-csv config/stages/stages-loadtest-allqueries.csv
+python3 scripts/5-report/fetch-query-diagnostics.py --stages-csv scripts/defaults/stages-loadtest-allqueries.csv
+python3 scripts/5-report/build-report.py --stages-csv scripts/defaults/stages-loadtest-allqueries.csv
 ```
 
 ## Repository layout
 
 ```
 config/.env.example              template for config/.env (config/.env is not committed)
-config/stages/                   one row per stage, used by the generator and the reports
 queries/1-extracted/<set>/       exported or delivered query files and set.json
 queries/2-converted/<set>/       XMLA requests and .meta.json files (step 0)
 queries/3-ready/jmeter/<set>/    JMeter plans (step 1)
@@ -733,6 +732,7 @@ scripts/3-generate/              generate-jmx.py (step 1), add-cache-flags.py, g
 scripts/4-run/mac/               run-test.sh, open-in-gui.sh (step 2)
 scripts/4-run/windows/           run-test.bat, open-in-gui.bat, run-test-with-bodies.bat (step 2)
 scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-diagnostics.py, build-report.py, baseline-query-volume.py
+scripts/defaults/                default stage files for the manual steps; loadtest prepare writes its own from LOADTEST_USERS
 scripts/lib/                     shared .env and query set helpers, sql_properties.py (SQL settings for JMeter)
 scripts/new-customer-repo.sh     creates your private copy on GitHub
 scripts/loadtest.py              the loadtest command (Quick start); its modules are scripts/lib/lt_*.py

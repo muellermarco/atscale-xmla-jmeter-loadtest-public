@@ -56,7 +56,6 @@ EOF
 cat > .gitattributes <<'EOF'
 # Customer repo: keep customer lines and upstream lines when both append to these files
 .gitignore merge=union
-config/stages/*.csv merge=union
 EOF
 
 git add .gitignore .gitattributes

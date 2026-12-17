@@ -188,11 +188,24 @@ def resolve_run_dir(value: str | None) -> Path:
     return runs[-1].parent
 
 
+DEFAULT_STAGES_DIR = REPO_ROOT / "scripts" / "defaults"
+
+
+def _recorded_stages_csv(recorded: str | None) -> Path:
+    """The stages file a run recorded in run-info.json. Runs from before the
+    move of config/stages/ name a path that is gone: use the file of the
+    same name in scripts/defaults/ then."""
+    if not recorded:
+        return DEFAULT_STAGES_DIR / "stages-loadtest-allqueries.csv"
+    path = REPO_ROOT / recorded
+    return path if path.is_file() else DEFAULT_STAGES_DIR / Path(recorded).name
+
+
 def report(value: str | None) -> None:
     run_dir = resolve_run_dir(value)
     info = json.loads((run_dir / "run-info.json").read_text(encoding="utf-8")) if (run_dir / "run-info.json").is_file() else {}
     archived = run_dir / "stages.csv"  # the stages as they were for this run
-    stages_csv = archived if archived.is_file() else REPO_ROOT / (info.get("stages_csv") or "config/stages/stages-loadtest-allqueries.csv")
+    stages_csv = archived if archived.is_file() else _recorded_stages_csv(info.get("stages_csv"))
     run(python_cmd("5-report/build-report.py", "--results-dir", str(run_dir), "--stages-csv", str(stages_csv)))
     if info:
         # Keep the verdict in run-info.json in step with the rebuilt report (goals may have changed).
