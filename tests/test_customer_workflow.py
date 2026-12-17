@@ -194,7 +194,8 @@ class Review(unittest.TestCase):
         recs = [record("a", weight=9), record("b", weight=1), record("c", weight=5)]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.csv"
-            counts = lt_review.write_review(path, recs, earlier={"a": False}, carried={"a": True, "c": False})
+            carried = {("a", "cat a", "m1"): True, ("c", "cat a", "m1"): False, ("b", "other", "m9"): True}
+            counts = lt_review.write_review(path, recs, earlier={"a": False}, carried=carried)
             self.assertEqual(lt_review.read_decisions(path), {"a": False, "b": False, "c": False})
             self.assertEqual((counts["kept_decision"], counts["carried"], counts["new"], counts["premarked_no"]), (1, 1, 1, 1))
             self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"))
@@ -219,7 +220,7 @@ class Review(unittest.TestCase):
                 (root / name).mkdir()
                 (root / name / "review.csv").write_text(f"keep,id\n{keep},a\n")
             os.utime(root / "old" / "review.csv", (1, 1))
-            self.assertEqual(lt_review.decisions_from_other_sets(root, exclude="self"), {"a": True})
+            self.assertEqual(lt_review.decisions_from_other_sets(root, exclude="self"), {("a", "", ""): True})
 
 
 class EnvFile(unittest.TestCase):
@@ -253,6 +254,26 @@ class Sets(unittest.TestCase):
             self.assertEqual(info["window"], {"start": "2026-12-01T00:00:00Z", "end": "2026-12-05T00:00:00Z"})
             self.assertEqual(lt_review.read_decisions(root / "queries/1-extracted/ab/review.csv"), {"q1": True, "q2": False, "q3": True})
             self.assertIn("QUERY_SET=ab", (root / "config/.env").read_text())
+            with self.assertRaises(lt_common.UserError):
+                lt_sets.merge(["a", "b"], "ab", replace=False)
+
+    def test_merge_keeps_targets_apart(self):
+        with sandbox() as root, quiet():
+            make_set(root, "a", [record("q1", weight=3, catalog="Cat A", model="m1")])
+            b = make_set(root, "b", [record("q1", weight=2, catalog="Cat B", model="m2")])
+            (b.extracted / "review.csv").write_text("keep,id,catalog,model\nno,q1,Cat B,m2\n")
+            lt_sets.merge(["a", "b"], "ab", replace=False)
+            merged = json.loads((root / "queries/1-extracted/ab/export.json").read_text())
+            self.assertEqual(sorted((r["catalogName"], r["weight"]) for r in merged), [("Cat A", 3), ("Cat B", 2)])
+            self.assertEqual(len({r["id"][:8] for r in merged}), 2)
+            rows = lt_review.read_rows(root / "queries/1-extracted/ab/review.csv")
+            self.assertEqual({(c, keep) for keep, c, _m in rows.values()}, {("Cat A", True), ("Cat B", False)})
+
+    def test_bad_keep_value_is_a_user_error(self):
+        with sandbox() as root, quiet():
+            a = make_set(root, "a", [record("q1")])
+            make_set(root, "b", [record("q2")])
+            (a.extracted / "review.csv").write_text("keep,id\nmaybe,q1\n")
             with self.assertRaises(lt_common.UserError):
                 lt_sets.merge(["a", "b"], "ab", replace=False)
 
@@ -322,9 +343,34 @@ class Preflight(unittest.TestCase):
         self.assertEqual([r.status for r in results], ["PASS", "FAIL", "FAIL"])
         self.assertIn("m1, m2", results[1].fix)
 
+    def test_targets_from_set_without_catalog(self):
+        with sandbox() as root, mock.patch.dict(os.environ, {"ATSCALE_SCHEMA": "Cat A"}):
+            qs = make_set(root, "s", [record("q1")])
+            (qs.extracted / "set.json").write_text(json.dumps({"targets": [{"catalog": None, "model": "m1"}]}))
+            self.assertEqual(lt_check.targets_from_set(qs), [lt_check.Target("Cat A", "m1")])
+
+    def test_check_goals(self):
+        with mock.patch.dict(os.environ, {"LOADTEST_GOALS": "p95<=5s", "LOADTEST_GOALS_10U": "p95<5"}):
+            self.assertEqual(lt_check.check_goals().status, "FAIL")
+        with mock.patch.dict(os.environ, {"LOADTEST_GOALS": ""}):
+            self.assertEqual(lt_check.check_goals().status, "WARN")
+
+    def test_java_stub(self):
+        failing = mock.Mock(returncode=1)
+        with mock.patch.object(lt_check.shutil, "which", side_effect=lambda c: "/usr/bin/java" if c == "java" else None), \
+             mock.patch.object(lt_check.subprocess, "run", return_value=failing):
+            self.assertIsNone(lt_check.jmeter_on_path())
+
+    def test_tls_like_pgjdbc(self):
+        import ssl
+        self.assertEqual(pgwire._tls_context("prefer", False).verify_mode, ssl.CERT_NONE)
+        self.assertEqual(pgwire._tls_context("verify-full", False).verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(pgwire._tls_context("verify-full", True).verify_mode, ssl.CERT_NONE)
+        self.assertEqual(pgwire.parse_jdbc_url("jdbc:postgresql://h/db?ssl=true")[3], "verify-full")
+
     def test_jdbc_url(self):
         self.assertEqual(pgwire.parse_jdbc_url("jdbc:postgresql://h:15432/atscale_catalogs"), ("h", 15432, "atscale_catalogs", "prefer"))
-        self.assertEqual(pgwire.parse_jdbc_url("jdbc:postgresql://h/db?ssl=true")[1:], (5432, "db", "require"))
+        self.assertEqual(pgwire.parse_jdbc_url("jdbc:postgresql://h/db?sslmode=require")[1:], (5432, "db", "require"))
         self.assertEqual(pgwire.parse_jdbc_url("jdbc:postgresql://h/db?sslmode=disable")[3], "disable")
         with self.assertRaises(ValueError):
             pgwire.parse_jdbc_url("postgresql://h/db")
@@ -367,6 +413,19 @@ class ReportGoals(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LOADTEST_GOALS": ""}):
             self.assertIsNone(report.goals_meta(samples))
         self.assertIn("No result goals set", report.render_goals_markdown(None)[0])
+
+    def test_bad_goal_text_still_gives_a_report(self):
+        with mock.patch.dict(os.environ, {"LOADTEST_GOALS": "p95<5"}):
+            meta = report.goals_meta([sample(100)])
+        self.assertIn("give a latency", meta["error"])
+        self.assertIn("## Goals: not checked", report.render_goals_markdown(meta)[0])
+
+    def test_goals_per_stage(self):
+        samples = [sample(100, stage="loadtest-1u"), sample(9000, stage="loadtest-100u")]
+        with mock.patch.dict(os.environ, {"LOADTEST_GOALS": "p95<=5s", "LOADTEST_GOALS_100U": "p95<=10s"}):
+            meta = report.goals_meta(samples)
+        self.assertEqual([r["goal"] for r in meta["rows"]], ["loadtest-100u: p95<=10s", "loadtest-1u: p95<=5s"])
+        self.assertTrue(meta["passed"])
 
     def test_query_set_meta(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,8 +19,10 @@ Run
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -29,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import _paths
+import goals
 import lt_api
 import pgwire
 from lt_common import ENV_PATH, IS_WINDOWS, REPO_ROOT, env, say
@@ -61,13 +64,23 @@ def check_python() -> Result:
                   "" if ok else "Install Python 3.10 or newer, or use the bundled one (loadtest.bat does this on Windows).")
 
 
+def java_works() -> bool:
+    """True when `java -version` runs. macOS has a /usr/bin/java stub that fails without a JDK."""
+    if not shutil.which("java"):
+        return False
+    try:
+        return subprocess.run(["java", "-version"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def jmeter_on_path() -> str | None:
-    """The jmeter command the run will use: on PATH, else the bundled one when Java is there."""
+    """The jmeter command the run will use: on PATH, else the bundled one when Java works."""
     found = shutil.which("jmeter")
     if found:
         return found
     bundled = JMETER_HOME / "bin" / "jmeter"
-    return str(bundled) if bundled.is_file() and shutil.which("java") else None
+    return str(bundled) if bundled.is_file() and java_works() else None
 
 
 def check_jmeter() -> Result:
@@ -82,6 +95,19 @@ def check_jmeter() -> Result:
         return Result("PASS", "Java and JMeter", found)
     return Result("FAIL", "Java and JMeter", "no jmeter on PATH and no java for the bundled JMeter",
                   "Install Java 17 or newer (for example: brew install openjdk), or install JMeter (brew install jmeter).")
+
+
+def check_goals() -> Result:
+    """LOADTEST_GOALS and every LOADTEST_GOALS_<STAGE> must parse before any load goes out."""
+    keys = sorted(k for k in os.environ if k == "LOADTEST_GOALS" or k.startswith("LOADTEST_GOALS_"))
+    for key in keys:
+        try:
+            goals.parse_goals(os.environ[key])
+        except ValueError as exc:
+            return Result("FAIL", "Result goals", f"{key}: {exc}", f"Correct {key} in config/.env.")
+    if not env("LOADTEST_GOALS"):
+        return Result("WARN", "Result goals", "LOADTEST_GOALS is empty: runs get no verdict", "Set e.g. LOADTEST_GOALS=p95<=5s, errors<=1%")
+    return Result("PASS", "Result goals", env("LOADTEST_GOALS"))
 
 
 def check_config() -> Result:
@@ -129,7 +155,9 @@ def targets_from_set(qs: _paths.QuerySet | None) -> list[Target]:
         info = json.loads((qs.extracted / "set.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         info = {}
-    return [Target(t.get("catalog") or "", t.get("model") or "") for t in info.get("targets") or [] if t.get("model")]
+    # A set exported without catalog names ran on ATSCALE_SCHEMA (convert-queries.py does the same).
+    return [Target(t.get("catalog") or env("ATSCALE_SCHEMA"), t.get("model") or "")
+            for t in info.get("targets") or [] if t.get("model")]
 
 
 def targets_from_env(cats: list[dict] | None) -> list[Target]:
@@ -235,7 +263,8 @@ def check_xmla(targets: list[Target], probes: dict, insecure: bool) -> list[Resu
     return results
 
 
-def check_sql(targets: list[Target], probes: dict, needed: bool, why_not: str = "no SQL queries") -> list[Result]:
+def check_sql(targets: list[Target], probes: dict, needed: bool, why_not: str = "no SQL queries",
+              insecure: bool = False) -> list[Result]:
     if not needed:
         return [Result("SKIP", "SQL endpoint", why_not)]
     missing = [k for k in ("SQL_ENDPOINT", "SQL_USER", "SQL_PAT") if not env(k)]
@@ -250,7 +279,7 @@ def check_sql(targets: list[Target], probes: dict, needed: bool, why_not: str = 
     for statement, name, what in probes_sql:
         started = time.monotonic()
         try:
-            rows = pgwire.query(env("SQL_ENDPOINT"), env("SQL_USER"), env("SQL_PAT"), statement, PROBE_TIMEOUT_SEC)
+            rows = pgwire.query(env("SQL_ENDPOINT"), env("SQL_USER"), env("SQL_PAT"), statement, PROBE_TIMEOUT_SEC, insecure)
             results.append(Result("PASS", name, f"{what}: {rows} rows in {time.monotonic() - started:.1f}s"))
         except TimeoutError:
             results.append(Result("FAIL", name, f"{what}: no answer within {PROBE_TIMEOUT_SEC}s",
@@ -270,7 +299,7 @@ def set_languages(qs: _paths.QuerySet | None) -> set[str]:
 
 
 def run_checks(qs: _paths.QuerySet | None, insecure: bool = False) -> list[Result]:
-    results = [check_python(), check_jmeter(), check_config()]
+    results = [check_python(), check_jmeter(), check_goals(), check_config()]
     if results[-1].status == "FAIL":
         return results
     api_result, cats = check_api(insecure)
@@ -286,7 +315,7 @@ def run_checks(qs: _paths.QuerySet | None, insecure: bool = False) -> list[Resul
         results += check_xmla(targets, probes, insecure)
     sql_needed = "SQL" in langs or (not langs and bool(env("SQL_USER")))
     why_not = "the prepared set has no SQL queries" if langs else "no prepared set yet and SQL_USER is empty"
-    results += check_sql(targets, probes, sql_needed, why_not)
+    results += check_sql(targets, probes, sql_needed, why_not, insecure)
     return results
 
 

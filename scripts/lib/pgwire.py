@@ -46,7 +46,8 @@ def parse_jdbc_url(url: str) -> tuple[str, int, str, str]:
     params = {k.lower(): v[-1] for k, v in parse_qs(parts.query).items()}
     sslmode = params.get("sslmode", "").lower()
     if not sslmode:
-        sslmode = "require" if params.get("ssl", "").lower() == "true" else "prefer"
+        # pgjdbc: ssl=true without sslmode means verify-full.
+        sslmode = "verify-full" if params.get("ssl", "").lower() == "true" else "prefer"
     return parts.hostname or "", parts.port or 5432, parts.path.lstrip("/") or "postgres", sslmode
 
 
@@ -93,7 +94,21 @@ def _error_text(payload: bytes) -> str:
     return f"{fields.get(b'S', 'ERROR')}: {fields.get(b'M', 'unknown error')}"
 
 
-def _open(host: str, port: int, sslmode: str, deadline: float) -> _Conn:
+def _tls_context(sslmode: str, insecure: bool) -> ssl.SSLContext:
+    """Certificate checks as the PostgreSQL JDBC driver (which the run uses) does them:
+    prefer and require encrypt without verifying the certificate; verify-ca and
+    verify-full verify it. --insecure turns verification off for every mode."""
+    ctx = ssl.create_default_context()
+    if insecure or sslmode in ("prefer", "require"):
+        # Same as pgjdbc for these modes; the probe sends only a test query.
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    elif sslmode == "verify-ca":
+        ctx.check_hostname = False
+    return ctx
+
+
+def _open(host: str, port: int, sslmode: str, deadline: float, insecure: bool = False) -> _Conn:
     sock = socket.create_connection((host, port), timeout=max(0.1, deadline - time.monotonic()))
     if sslmode == "disable":
         return _Conn(sock, deadline)
@@ -101,11 +116,10 @@ def _open(host: str, port: int, sslmode: str, deadline: float) -> _Conn:
     conn.send(struct.pack("!II", 8, 80877103))  # SSLRequest
     answer = conn.recv_exact(1)
     if answer == b"S":
-        ctx = ssl.create_default_context()
-        return _Conn(ctx.wrap_socket(sock, server_hostname=host), deadline)
-    if sslmode == "require":
+        return _Conn(_tls_context(sslmode, insecure).wrap_socket(sock, server_hostname=host), deadline)
+    if sslmode != "prefer":
         sock.close()
-        raise PgError("the server does not offer TLS, but sslmode=require")
+        raise PgError(f"the server does not offer TLS, but sslmode={sslmode}")
     return _Conn(sock, deadline)
 
 
@@ -172,11 +186,11 @@ def _wait_ready(conn: _Conn) -> int:
             return rows
 
 
-def query(url: str, user: str, password: str, sql: str, timeout: float) -> int:
+def query(url: str, user: str, password: str, sql: str, timeout: float, insecure: bool = False) -> int:
     """Connect, run sql, return the number of rows. Everything within timeout seconds."""
     host, port, database, sslmode = parse_jdbc_url(url)
     deadline = time.monotonic() + timeout
-    conn = _open(host, port, sslmode, deadline)
+    conn = _open(host, port, sslmode, deadline, insecure)
     try:
         params = f"user\x00{user}\x00database\x00{database}\x00application_name\x00atscale-loadtest-check\x00\x00"
         startup = struct.pack("!I", 196608) + params.encode()

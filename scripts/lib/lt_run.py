@@ -52,11 +52,18 @@ def prepare(qs: _paths.QuerySet, users: str | None) -> None:
         kept_file.write_text(json.dumps(kept, indent=2), encoding="utf-8")
         run(python_cmd("2-convert/convert-queries.py", "from-json", str(kept_file), "--set", qs.name, "--replace"))
     qs.jmeter.mkdir(parents=True, exist_ok=True)
+    next_csv = qs.jmeter / "stages.next.csv"
+    lt_stages.write_stages_csv(next_csv, rows)
+    try:
+        run(python_cmd("3-generate/generate-jmx.py", "--set", qs.name, "--all-stages", "--stages-csv", str(next_csv)))
+    except UserError:
+        next_csv.unlink(missing_ok=True)
+        raise
+    next_csv.replace(qs.jmeter / "stages.csv")
+    wanted = {r["plan_file"] for r in rows}
     for old in qs.jmeter.glob("loadtest-*.jmx"):
-        old.unlink()  # a stage removed from LOADTEST_USERS must not stay runnable
-    stages_csv = qs.jmeter / "stages.csv"
-    lt_stages.write_stages_csv(stages_csv, rows)
-    run(python_cmd("3-generate/generate-jmx.py", "--set", qs.name, "--all-stages", "--stages-csv", str(stages_csv)))
+        if old.name not in wanted:
+            old.unlink()  # a stage removed from LOADTEST_USERS must not stay runnable
     say(f"\nPrepared stages: {', '.join(s.name for s in stages)}")
     say("Next: loadtest smoke   (1 user, every query once), then loadtest run <stage>")
 
@@ -129,6 +136,9 @@ def _confirm_big(qs: _paths.QuerySet, row: dict, assume_yes: bool) -> None:
 def run_stage(qs: _paths.QuerySet, name: str, *, mode: str, timeout: int | None, skip_check: bool,
               assume_yes: bool, strict: bool, insecure: bool) -> int:
     row = find_stage(qs, name)
+    goal_check = lt_check.check_goals()
+    if goal_check.status == "FAIL":  # also with --skip-check: a bad goal would only show after the load
+        raise UserError(f"{goal_check.detail}. {goal_check.fix}")
     if not skip_check:
         say("Preflight check (skip with --skip-check):")
         if not lt_check.print_results(lt_check.run_checks(qs, insecure)):
@@ -181,8 +191,9 @@ def resolve_run_dir(value: str | None) -> Path:
 def report(value: str | None) -> None:
     run_dir = resolve_run_dir(value)
     info = json.loads((run_dir / "run-info.json").read_text(encoding="utf-8")) if (run_dir / "run-info.json").is_file() else {}
-    stages_csv = info.get("stages_csv") or "config/stages/stages-loadtest-allqueries.csv"
-    run(python_cmd("5-report/build-report.py", "--results-dir", str(run_dir), "--stages-csv", str(REPO_ROOT / stages_csv)))
+    archived = run_dir / "stages.csv"  # the stages as they were for this run
+    stages_csv = archived if archived.is_file() else REPO_ROOT / (info.get("stages_csv") or "config/stages/stages-loadtest-allqueries.csv")
+    run(python_cmd("5-report/build-report.py", "--results-dir", str(run_dir), "--stages-csv", str(stages_csv)))
     if info:
         # Keep the verdict in run-info.json in step with the rebuilt report (goals may have changed).
         summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))

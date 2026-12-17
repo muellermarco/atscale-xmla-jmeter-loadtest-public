@@ -379,6 +379,9 @@ def overall_verdict(rows: list[dict]) -> str:
 
 def render_goals_markdown(goals: dict | None) -> list[str]:
     """The goals verdict, first thing in the report. Without goals: how to set them."""
+    if goals and goals.get("error"):
+        return [f"## Goals: not checked\n", f"LOADTEST_GOALS could not be read: {goals['error']}. "
+                "Correct it in config/.env and run `loadtest report` to check the goals of this run.\n"]
     if not goals or not goals.get("rows"):
         return ["*No result goals set. Set LOADTEST_GOALS in config/.env, e.g. `LOADTEST_GOALS=p95<=5s, errors<=1%`, "
                 "to get a PASS or FAIL verdict here.*\n"]
@@ -1005,9 +1008,11 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
     ]
     overall_pass = all(status == "MET" for _, _, _, status in sla_rows if status not in ("INFO",))
     goals = meta.get("goals")
-    if goals and goals.get("rows"):
+    if goals and (goals.get("rows") or goals.get("error")):
         # The customer's own goals decide the verdict; the informational rows stay.
         goal_rows = [(f"Goal {r['metric']}", r["observed_text"], r["goal"], "MET" if r["met"] else "NOT MET") for r in goals["rows"]]
+        if goals.get("error"):
+            goal_rows = [("Result goals", "not checked", html.escape(goals["error"]), "NOT MET")]
         sla_rows = goal_rows + [row for row in sla_rows if row[3] == "INFO"]
         overall_pass = goals["passed"]
 
@@ -1116,7 +1121,7 @@ Pacing: {meta.get('pacing', 'n/a')}{_set_line_html(meta)}
 <div class="tiles">{tiles_html}</div>
 <p class="stat-line">Successful-only P95: {fmt_ms(summary['p95_success'])} &middot; HTTP attempts: {summary['total']} &middot; Matched to AtScale diagnostics: {summary['matched_count']} / {summary['xmla_count']} XMLA &middot; SQL samples: {summary['sql_count']}</p>
 
-<h2>{"Goals (" + html.escape(meta["goals"]["source"]) + ")" if meta.get("goals") else "SLA assessment (default thresholds; set LOADTEST_GOALS for your own)"}</h2>
+<h2>{"Goals (" + html.escape(meta["goals"]["source"] or "LOADTEST_GOALS could not be read") + ")" if meta.get("goals") else "SLA assessment (default thresholds; set LOADTEST_GOALS for your own)"}</h2>
 <table class="sla"><tr><th>Metric</th><th>Observed</th><th>Requirement</th><th>Status</th></tr>{sla_rows_html}</table>
 
 <h2>Response-time percentile curve</h2>
@@ -1149,18 +1154,26 @@ def query_set_meta(window: dict) -> dict:
 
 
 def goals_meta(samples: list[dict]) -> dict | None:
-    """LOADTEST_GOALS checked on the stage's samples; None when no goals are set."""
-    stages = [s["stage"] for s in samples if s["stage"]]
-    stage = max(set(stages), key=stages.count) if stages else ""
+    """LOADTEST_GOALS checked per stage that ran; None when no goals are set.
+    A goal text that does not parse gives a report without a verdict and says why."""
+    stages = sorted({s["stage"] for s in samples if s["stage"]})
     try:
-        goals, source = _goals.goals_for_stage(stage)
+        per_stage = [(stage, *_goals.goals_for_stage(stage)) for stage in stages]
     except ValueError as exc:
-        raise SystemExit(f"LOADTEST_GOALS: {exc}") from exc
-    if not goals:
+        return {"stage": ", ".join(stages), "source": "", "passed": False, "rows": [], "error": str(exc)}
+    per_stage = [(stage, goals, source) for stage, goals, source in per_stage if goals]
+    if not per_stage:
         return None
-    result = _goals.evaluate(goals, samples)
-    return {"stage": stage, "source": source, "passed": result["passed"], "rows": result["rows"],
-            "by_target": _goals.evaluate_by_target(goals, samples)}
+    rows: list[dict] = []
+    for stage, goals, _source in per_stage:
+        stage_rows = _goals.evaluate(goals, [s for s in samples if s["stage"] == stage])["rows"]
+        if len(per_stage) > 1:  # a multi-stage plan: name the stage in each row
+            for r in stage_rows:
+                r["goal"] = f"{stage}: {r['goal']}"
+        rows += stage_rows
+    by_target = _goals.evaluate_by_target(per_stage[0][1], samples) if len(per_stage) == 1 else []
+    return {"stage": ", ".join(s for s, _g, _src in per_stage), "source": " / ".join(sorted({src for _s, _g, src in per_stage})),
+            "passed": all(r["met"] for r in rows), "rows": rows, "by_target": by_target}
 
 
 def main() -> None:
@@ -1186,8 +1199,13 @@ def main() -> None:
     window = json.loads(RUN_WINDOW_PATH.read_text()) if RUN_WINDOW_PATH.exists() else {}
 
     # One run is one stage: rows for the other stages of the file would only show as FAIL with no data.
+    # A plan of one stage: rows for the file's other stages (other plans) would
+    # only show as FAIL with no data. Stages of the plan that ran stay, with
+    # or without samples.
     ran = {s["stage"] for s in samples}
-    stages = [st for st in stages if st["stage"] in ran] or stages
+    plan_file = Path(str(window.get("plan") or "").replace("\\", "/")).name
+    stages = [st for st in stages if st["stage"] in ran or not (st.get("plan_file") or "").strip()
+              or st["plan_file"].strip() == plan_file] or stages
     rows, join_mode = build_stage_rows(stages, samples, diagnostics, args.cache_dominant_threshold, args.slo_cache_ms, args.slo_passthrough_ms, window)
 
     meta = {

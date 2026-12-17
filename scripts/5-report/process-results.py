@@ -53,6 +53,9 @@ ARCHIVE_DIR = REPO_ROOT / "results-archive"
 STAGES_LOADTEST = REPO_ROOT / "config" / "stages" / "stages-loadtest-allqueries.csv"
 STAGES_SMOKETEST = REPO_ROOT / "config" / "stages" / "stages-smoketest.csv"
 
+REPORT_OUTPUTS = ["summary-report.md", "summary-report.html", "summary.json", "atscale-dashboard.html",
+                  "executive-summary.html", "executive-summary.json"]
+
 REPORT_FILES = [
     "executive-summary.html",
     "summary-report.html",
@@ -295,7 +298,10 @@ def main() -> int:
         if diagnostics == "failed":
             log("continuing without AtScale diagnostics; re-run 'python3 scripts/5-report/process-results.py' later to add them.")
 
-    # 2. Report
+    # 2. Report. Remove the outputs of an earlier report first: if this one
+    # fails, the archive must not carry the earlier run's numbers and verdict.
+    for name in REPORT_OUTPUTS:
+        (RESULTS_DIR / name).unlink(missing_ok=True)
     cmd = [sys.executable, str(SCRIPTS / "build-report.py"), "--stages-csv", str(stages_csv)] + shlex.split(args.report_args)
     report_ok = run_step("report", cmd)
 
@@ -308,6 +314,8 @@ def main() -> int:
         dest = unique_dir(args.archive_dir / archive_name(window, plan_stem, args.label))
         try:
             shutil.copytree(RESULTS_DIR, dest, ignore=shutil.ignore_patterns(".gitkeep", ".DS_Store"))
+            # The stages as they were for this run: a later `loadtest prepare` rewrites the set's file.
+            shutil.copy2(stages_csv, dest / "stages.csv")
         except OSError as exc:
             log(f"archive failed: {exc}")
             return 1

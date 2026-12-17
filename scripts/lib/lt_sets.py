@@ -9,6 +9,7 @@ Run
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,6 +51,14 @@ def set_info(qs: _paths.QuerySet) -> dict:
         return {}
 
 
+def read_review(path: Path) -> dict[str, tuple[bool, str, str]]:
+    """review.csv rows, with a bad keep value as a message for the customer."""
+    try:
+        return lt_review.read_rows(path)
+    except ValueError as exc:
+        raise UserError(f"{exc}. Correct the keep column (yes or no) and save the file again.") from exc
+
+
 def make_current(name: str) -> str:
     """Write QUERY_SET; return the previous value."""
     previous = env("QUERY_SET")
@@ -60,7 +69,7 @@ def make_current(name: str) -> str:
 def write_review(qs: _paths.QuerySet, records: list[dict], earlier: dict[str, bool] | None = None) -> None:
     review_path = qs.extracted / lt_review.FILE_NAME
     if earlier is None:
-        earlier = lt_review.read_decisions(review_path)
+        earlier = {i: keep for i, (keep, _c, _m) in read_review(review_path).items()}
     carried = lt_review.decisions_from_other_sets(_paths.EXTRACTED_ROOT, qs.name)
     counts = lt_review.write_review(review_path, records, earlier, carried)
     say(f"Review file: {rel(review_path)} ({counts['rows']} queries)")
@@ -78,7 +87,7 @@ def export(name: str | None, replace: bool, passthrough: list[str]) -> None:
         raise UserError(str(exc)) from exc
     if (qs.extracted / EXPORT_FILE).exists() and not replace:
         raise UserError(f"Set {name} already exists. Pick another --name, or pass --replace to export it again.")
-    earlier = lt_review.read_decisions(qs.extracted / lt_review.FILE_NAME) if replace else {}
+    earlier = {i: keep for i, (keep, _c, _m) in read_review(qs.extracted / lt_review.FILE_NAME).items()} if replace else {}
     args = ["--set", name, "--format", "json"] + (["--replace"] if replace else []) + passthrough
     run(python_cmd("1-setup/export-queries.py", *args))
     records = load_export(qs)
@@ -152,28 +161,47 @@ def merge(sources: list[str], name: str | None, replace: bool) -> None:
         raise UserError(str(exc)) from exc
     if target.extracted.exists() and not replace:
         raise UserError(f"Set {name} already exists. Pick another --name, or pass --replace.")
-    merged: dict[str, dict] = {}
-    for qs in sets:
-        for rec in load_export(qs):
-            if rec["id"] in merged:
-                merged[rec["id"]]["weight"] = int(merged[rec["id"]].get("weight") or 0) + int(rec.get("weight") or 0)
-            else:
-                merged[rec["id"]] = dict(rec)
-    records = sorted(merged.values(), key=lambda r: -int(r.get("weight") or 0))
+    records, origin = _merge_records(sets)
     target.extracted.mkdir(parents=True, exist_ok=True)
     (target.extracted / EXPORT_FILE).write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     _write_merged_info(target, sets, records)
     # Decisions of the merged sets, the most recently edited review file last so it wins.
     reviews = sorted((qs.extracted / lt_review.FILE_NAME for qs in sets if (qs.extracted / lt_review.FILE_NAME).is_file()),
                      key=lambda p: p.stat().st_mtime)
-    decisions: dict[str, bool] = {}
+    by_key: dict[tuple[str, str, str], bool] = {}
     for path in reviews:
-        decisions.update(lt_review.read_decisions(path))
+        by_key.update({lt_review.decision_key(i, c, m): keep for i, (keep, c, m) in read_review(path).items()})
+    decisions = {new_id: by_key[key] for new_id, key in origin.items() if key in by_key}
     say(f"Merged {len(sets)} sets into {name}: {len(records)} distinct queries, "
         f"{sum(int(r.get('weight') or 0) for r in records)} executions.")
     write_review(target, records, decisions)
     previous = make_current(name)
     say(f"Current set: {name}" + (f" (previous: {previous})" if previous else ""))
+
+
+def _merge_records(sets: list[_paths.QuerySet]) -> tuple[list[dict], dict[str, tuple[str, str, str]]]:
+    """One record per (query id, catalog, model), executions added up. The same
+    statement on another target keeps its own record and gets a new id (the
+    first 8 characters name the converted files, so ids must stay distinct).
+    Returns the records and, per new id, the decision key of the original."""
+    merged: dict[tuple[str, str, str], dict] = {}
+    for qs in sets:
+        for rec in load_export(qs):
+            key = lt_review.decision_key(rec["id"], rec.get("catalogName", ""), rec.get("modelName", ""))
+            if key in merged:
+                merged[key]["weight"] = int(merged[key].get("weight") or 0) + int(rec.get("weight") or 0)
+            else:
+                merged[key] = dict(rec)
+    seen_ids: set[str] = set()
+    origin: dict[str, tuple[str, str, str]] = {}
+    for key, rec in merged.items():
+        if rec["id"] in seen_ids:
+            digest = hashlib.sha256("\x1f".join(key).encode()).hexdigest()
+            rec["id"] = f"{digest[:8]}-{digest[8:20]}"
+        seen_ids.add(rec["id"])
+        origin[rec["id"]] = key
+    records = sorted(merged.values(), key=lambda r: -int(r.get("weight") or 0))
+    return records, origin
 
 
 def _write_merged_info(target: _paths.QuerySet, sets: list[_paths.QuerySet], records: list[dict]) -> None:

@@ -13,9 +13,10 @@ Purpose
       - single executions, when other queries of the set ran 5 or more times
 
     Decisions carry over: a row keeps the decision of the same query id in
-    this set's earlier review.csv, else in the most recent review.csv of any
-    other set. Query ids come from the statement text, so the same statement
-    has the same id in every export.
+    this set's earlier review.csv, else the decision for the same query id
+    and the same catalog and model in the most recent review.csv of any other
+    set. Query ids come from the statement text, so the same statement has
+    the same id in every export (also when it ran on another model).
 
 Inputs / outputs
     Export records (list of dicts with id, sql, language, catalogName,
@@ -80,13 +81,18 @@ def _read_text(path: Path) -> str:
 
 
 def read_decisions(path: Path) -> dict[str, bool]:
-    """id -> keep from a review.csv. Accepts comma or semicolon (Excel with a German locale)."""
+    """id -> keep from a review.csv. Raises ValueError on a keep value that is not yes or no."""
+    return {rec_id: keep for rec_id, (keep, _catalog, _model) in read_rows(path).items()}
+
+
+def read_rows(path: Path) -> dict[str, tuple[bool, str, str]]:
+    """id -> (keep, catalog, model) from a review.csv. Accepts comma or semicolon (Excel with a German locale)."""
     if not path.is_file():
         return {}
     text = _read_text(path)
     first = text.splitlines()[0] if text else ""
     delimiter = ";" if first.count(";") > first.count(",") else ","
-    decisions: dict[str, bool] = {}
+    rows: dict[str, tuple[bool, str, str]] = {}
     for n, row in enumerate(csv.DictReader(io.StringIO(text), delimiter=delimiter), start=2):
         rec_id = (row.get("id") or "").strip()
         if not rec_id:
@@ -94,39 +100,46 @@ def read_decisions(path: Path) -> dict[str, bool]:
         keep = _parse_keep(row.get("keep", ""))
         if keep is None:
             raise ValueError(f"{path}: line {n}: keep must be yes or no, got {row.get('keep')!r}")
-        decisions[rec_id] = keep
-    return decisions
+        rows[rec_id] = (keep, (row.get("catalog") or "").strip(), (row.get("model") or "").strip())
+    return rows
 
 
-def decisions_from_other_sets(extracted_root: Path, exclude: str) -> dict[str, bool]:
-    """The most recent decision per query id across the review.csv of all other sets."""
+def decision_key(rec_id: str, catalog: str, model: str) -> tuple[str, str, str]:
+    return rec_id, (catalog or "").casefold(), (model or "").casefold()
+
+
+def decisions_from_other_sets(extracted_root: Path, exclude: str) -> dict[tuple[str, str, str], bool]:
+    """The most recent decision per (query id, catalog, model) across the review.csv of all other sets."""
     files = sorted((p for p in extracted_root.glob(f"*/{FILE_NAME}") if p.parent.name != exclude),
                    key=lambda p: p.stat().st_mtime)
-    merged: dict[str, bool] = {}
+    merged: dict[tuple[str, str, str], bool] = {}
     for path in files:  # oldest first, so a newer file overwrites
         try:
-            merged.update(read_decisions(path))
+            rows = read_rows(path)
         except ValueError:
             continue  # a broken file in another set does not block this export
+        merged.update({decision_key(i, c, m): keep for i, (keep, c, m) in rows.items()})
     return merged
 
 
-def write_review(path: Path, records: list[dict], earlier: dict[str, bool], carried: dict[str, bool]) -> dict:
-    """Write review.csv. earlier: this set's own decisions; carried: from other sets.
-    Returns counts for the console."""
+def write_review(path: Path, records: list[dict], earlier: dict[str, bool],
+                 carried: dict[tuple[str, str, str], bool]) -> dict:
+    """Write review.csv. earlier: this set's own decisions by id; carried: from other
+    sets by decision_key. Returns counts for the console."""
     reasons = premark(records)
     counts = {"rows": 0, "kept_decision": 0, "carried": 0, "new": 0, "premarked_no": 0, "keep_no": 0}
     rows = []
     for r in sorted(records, key=lambda r: -int(r.get("weight") or 0)):
         rec_id = r["id"]
+        key = decision_key(rec_id, r.get("catalogName", ""), r.get("modelName", ""))
         if rec_id in earlier:
-            keep, reason, key = earlier[rec_id], "your earlier decision", "kept_decision"
-        elif rec_id in carried:
-            keep, reason, key = carried[rec_id], "decision from another set", "carried"
+            keep, reason, kind = earlier[rec_id], "your earlier decision", "kept_decision"
+        elif key in carried:
+            keep, reason, kind = carried[key], "decision from another set", "carried"
         else:
-            keep, reason, key = rec_id not in reasons, reasons.get(rec_id, ""), "new"
+            keep, reason, kind = rec_id not in reasons, reasons.get(rec_id, ""), "new"
             counts["premarked_no"] += rec_id in reasons
-        counts[key] += 1
+        counts[kind] += 1
         counts["rows"] += 1
         counts["keep_no"] += not keep
         rows.append({"keep": "yes" if keep else "no", "id": rec_id, "language": r.get("language", ""),
