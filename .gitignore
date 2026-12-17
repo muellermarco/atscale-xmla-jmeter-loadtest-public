@@ -36,3 +36,7 @@ __pycache__/
 jmeter.log
 .postman
 ~*.xlsx
+
+# loadtest share bundles and the unpacked bundled Python (loadtest.bat)
+share/
+vendor/python/

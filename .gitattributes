@@ -1,0 +1,4 @@
+# Windows cmd needs CRLF in batch files (goto/call labels can fail with LF); shell scripts need LF.
+*.bat text eol=crlf
+*.sh text eol=lf
+vendor/** -text
