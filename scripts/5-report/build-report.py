@@ -31,6 +31,7 @@ from pathlib import Path
 import sys as _sys, pathlib as _pathlib
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1] / "lib"))
 import _env
+import goals as _goals
 
 REPO_ROOT = _env.REPO_ROOT
 RESULTS_DIR = REPO_ROOT / "results"
@@ -38,6 +39,16 @@ STAGES_CSV = REPO_ROOT / "config" / "stages" / "stages.csv"
 JTL_PATH = RESULTS_DIR / "results.jtl"
 DIAG_PATH = RESULTS_DIR / "query-diagnostics.jsonl"
 RUN_WINDOW_PATH = RESULTS_DIR / "run-window.json"
+EXTRACTED_ROOT = REPO_ROOT / "queries" / "1-extracted"
+
+
+def set_results_dir(path: Path) -> None:
+    """Read and write the run files in another folder, e.g. an archived run."""
+    global RESULTS_DIR, JTL_PATH, DIAG_PATH, RUN_WINDOW_PATH
+    RESULTS_DIR = path
+    JTL_PATH = path / "results.jtl"
+    DIAG_PATH = path / "query-diagnostics.jsonl"
+    RUN_WINDOW_PATH = path / "run-window.json"
 
 EVENT_NAMES = ["Inbound Query", "Planning", "Outbound", "Result Processing"]
 # generate-jmx.py sampler labels start "Q07 MDX <id> - ...": the language is the second word.
@@ -84,6 +95,7 @@ def load_jtl_samples() -> list[dict]:
                     "stage": stage,
                     "language": lang.group(1) if lang else "",
                     "target": label_target(row.get("label", "")),
+                    "label": row.get("label", ""),
                     "elapsed": float(row.get("elapsed", 0) or 0),
                     "success": row.get("success", "").lower() == "true",
                     "query_id": query_id,
@@ -365,9 +377,36 @@ def overall_verdict(rows: list[dict]) -> str:
     )
 
 
+def render_goals_markdown(goals: dict | None) -> list[str]:
+    """The goals verdict, first thing in the report. Without goals: how to set them."""
+    if not goals or not goals.get("rows"):
+        return ["*No result goals set. Set LOADTEST_GOALS in config/.env, e.g. `LOADTEST_GOALS=p95<=5s, errors<=1%`, "
+                "to get a PASS or FAIL verdict here.*\n"]
+    lines = [f"## Goals: {'PASS' if goals['passed'] else 'FAIL'}\n",
+             f"Stage {goals['stage']}, all samples. Source: {goals['source']}.\n",
+             "| Goal | Observed | Status | Queries meeting the goal on their own |",
+             "|---|---|---|---|"]
+    for r in goals["rows"]:
+        pq = r.get("per_query")
+        share = f"{pq['meeting']} of {pq['queries']}" if pq else "n/a"
+        lines.append(f"| {r['goal']} | {r['observed_text']} | {'PASS' if r['met'] else 'FAIL'} | {share} |")
+    slow = [(r["goal"], q) for r in goals["rows"] for q in ((r.get("per_query") or {}).get("slowest") or [])]
+    if slow:
+        lines.append("\nSlowest queries that miss a latency goal:\n")
+        lines.extend(f"- {goal}: {q['query']} at {q['value_ms'] / 1000:.2f}s" for goal, q in slow)
+    for t in goals.get("by_target") or []:
+        if t is goals["by_target"][0]:
+            lines.append("\n| Catalog | Model | Verdict | Goals |\n|---|---|---|---|")
+        detail = ", ".join(f"{r['goal']}: {r['observed_text']}" for r in t["rows"])
+        lines.append(f"| {t['catalog']} | {t['model']} | {'PASS' if t['passed'] else 'FAIL'} | {detail} |")
+    lines.append("")
+    return lines
+
+
 def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
     lines = []
     lines.append("# AtScale XMLA Concurrency Test Report\n")
+    lines.extend(render_goals_markdown(meta.get("goals")))
     lines.append("## Overview\n")
     lines.append(f"- **AtScale endpoint:** {meta['xmla_endpoint']}")
     if meta.get("sql_endpoint"):
@@ -378,6 +417,9 @@ def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
     else:
         lines.append(f"- **Model:** {meta.get('model', 'n/a')}")
     lines.append(f"- **Run window:** {meta['start']} -> {meta['end']}")
+    if meta.get("query_set"):
+        window = meta.get("export_window") or {}
+        lines.append(f"- **Query set:** {meta['query_set']}" + (f" (queries exported from {window.get('start', '?')} to {window.get('end', '?')})" if window else ""))
     join_note = (
         "exact `queryId` join (results.jtl's atscale_query_id column)"
         if join_mode == "queryId"
@@ -962,6 +1004,12 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
         ("Cache-hit ratio (known only)", fmt_pct(cache_hit_rate), "informational", "INFO"),
     ]
     overall_pass = all(status == "MET" for _, _, _, status in sla_rows if status not in ("INFO",))
+    goals = meta.get("goals")
+    if goals and goals.get("rows"):
+        # The customer's own goals decide the verdict; the informational rows stay.
+        goal_rows = [(f"Goal {r['metric']}", r["observed_text"], r["goal"], "MET" if r["met"] else "NOT MET") for r in goals["rows"]]
+        sla_rows = goal_rows + [row for row in sla_rows if row[3] == "INFO"]
+        overall_pass = goals["passed"]
 
     return {
         "total": total,
@@ -992,6 +1040,14 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
 def _success_pct(target: dict) -> str:
     rate = target.get("error_rate")
     return "n/a" if rate is None else f"{(1 - rate) * 100:.2f}%"
+
+
+def _set_line_html(meta: dict) -> str:
+    if not meta.get("query_set"):
+        return ""
+    window = meta.get("export_window") or {}
+    span = f" (exported {html.escape(str(window.get('start', '?')))} &rarr; {html.escape(str(window.get('end', '?')))})" if window else ""
+    return f"<br>Query set: <code>{html.escape(meta['query_set'])}</code>{span}"
 
 
 def render_executive_summary_html(summary: dict, meta: dict) -> str:
@@ -1053,14 +1109,14 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
 <div class="meta">
 Endpoint: <code>{meta.get('xmla_endpoint', 'n/a')}</code>{f" &middot; SQL: <code>{meta['sql_endpoint']}</code>" if meta.get('sql_endpoint') else ""}<br>
 Model/catalog: <code>{model}</code> &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')} &middot; Measured span {summary['span_s']:.1f} s<br>
-Pacing: {meta.get('pacing', 'n/a')}
+Pacing: {meta.get('pacing', 'n/a')}{_set_line_html(meta)}
 </div>
 <div class="banner {banner_status}">{banner_status}</div>
 <div class="caveat">Decision applies only to the recorded workload, endpoint, pacing and SLA thresholds below. Review workload provenance (which queries, which catalog/model) before using this for approval.</div>
 <div class="tiles">{tiles_html}</div>
 <p class="stat-line">Successful-only P95: {fmt_ms(summary['p95_success'])} &middot; HTTP attempts: {summary['total']} &middot; Matched to AtScale diagnostics: {summary['matched_count']} / {summary['xmla_count']} XMLA &middot; SQL samples: {summary['sql_count']}</p>
 
-<h2>SLA assessment</h2>
+<h2>{"Goals (" + html.escape(meta["goals"]["source"]) + ")" if meta.get("goals") else "SLA assessment (default thresholds; set LOADTEST_GOALS for your own)"}</h2>
 <table class="sla"><tr><th>Metric</th><th>Observed</th><th>Requirement</th><th>Status</th></tr>{sla_rows_html}</table>
 
 <h2>Response-time percentile curve</h2>
@@ -1079,6 +1135,34 @@ Pacing: {meta.get('pacing', 'n/a')}
 """
 
 
+def query_set_meta(window: dict) -> dict:
+    """Set name (from the plan path in run-window.json) and the window its queries were exported from."""
+    plan = Path(str(window.get("plan") or "").replace("\\", "/"))
+    if plan.parent.parent.name != "jmeter" or not plan.parent.name:
+        return {}
+    info_path = EXTRACTED_ROOT / plan.parent.name / "set.json"
+    try:
+        export_window = json.loads(info_path.read_text()).get("window") or {}
+    except (OSError, ValueError):
+        export_window = {}
+    return {"query_set": plan.parent.name, "export_window": export_window}
+
+
+def goals_meta(samples: list[dict]) -> dict | None:
+    """LOADTEST_GOALS checked on the stage's samples; None when no goals are set."""
+    stages = [s["stage"] for s in samples if s["stage"]]
+    stage = max(set(stages), key=stages.count) if stages else ""
+    try:
+        goals, source = _goals.goals_for_stage(stage)
+    except ValueError as exc:
+        raise SystemExit(f"LOADTEST_GOALS: {exc}") from exc
+    if not goals:
+        return None
+    result = _goals.evaluate(goals, samples)
+    return {"stage": stage, "source": source, "passed": result["passed"], "rows": result["rows"],
+            "by_target": _goals.evaluate_by_target(goals, samples)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dominant-threshold", type=float, default=0.5)
@@ -1090,14 +1174,20 @@ def main() -> None:
     parser.add_argument("--sla-p99-ms", type=float, default=10000, help="Executive summary: max P99 latency (all outcomes)")
     parser.add_argument("--sla-min-qps", type=float, default=10.0, help="Executive summary: minimum successful throughput")
     parser.add_argument("--sla-min-coverage", type=float, default=0.9, help="Executive summary: minimum fraction of samples matched to AtScale diagnostics")
+    parser.add_argument("--results-dir", type=Path, default=None, help="Folder with results.jtl and run-window.json (default: results/); the reports are written there too")
     args = parser.parse_args()
 
     _env.load_env()
+    if args.results_dir is not None:
+        set_results_dir(args.results_dir.resolve())
     stages = load_stages(args.stages_csv)
     samples = load_jtl_samples()
     diagnostics = load_diagnostics()
     window = json.loads(RUN_WINDOW_PATH.read_text()) if RUN_WINDOW_PATH.exists() else {}
 
+    # One run is one stage: rows for the other stages of the file would only show as FAIL with no data.
+    ran = {s["stage"] for s in samples}
+    stages = [st for st in stages if st["stage"] in ran] or stages
     rows, join_mode = build_stage_rows(stages, samples, diagnostics, args.cache_dominant_threshold, args.slo_cache_ms, args.slo_passthrough_ms, window)
 
     meta = {
@@ -1110,6 +1200,10 @@ def main() -> None:
         "pacing": pacing_from_samples(samples),
         "join_mode": join_mode,
     }
+    meta.update(query_set_meta(window))
+    goals = goals_meta(samples)
+    if goals:
+        meta["goals"] = goals
     target_rows = build_target_rows(samples, diagnostics)
     if target_rows:
         meta["model"] = f"{len([t for t in target_rows if t['model']])} catalog/model targets"

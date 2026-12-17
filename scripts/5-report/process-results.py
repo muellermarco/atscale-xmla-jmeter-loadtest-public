@@ -77,7 +77,14 @@ def stage_id_from_jtl(jtl: Path) -> str:
     return ""
 
 
-def pick_stages_csv(stage_id: str) -> Path:
+def pick_stages_csv(stage_id: str, plan_path: Path | None = None) -> Path:
+    """The plan folder's own stages.csv (written by loadtest prepare) when it
+    has a row for this stage, else the shipped defaults."""
+    own = (REPO_ROOT / plan_path).parent / "stages.csv" if plan_path else None
+    if own and own.is_file() and stage_id:
+        with own.open(newline="") as f:
+            if any((row.get("stage") or "").strip() == stage_id for row in csv.DictReader(f)):
+                return own
     if stage_id.lower().startswith("smoketest"):
         return STAGES_SMOKETEST
     return STAGES_LOADTEST
@@ -132,6 +139,11 @@ def headline_numbers(results_dir: Path) -> dict:
                 "throughput_qps": round(total.get("throughput", 0.0), 2),
             }
         )
+    goals = (read_json(results_dir / "summary.json").get("meta") or {}).get("goals")
+    if goals:
+        out["goals"] = {"passed": goals.get("passed"), "source": goals.get("source"),
+                        "rows": [{"goal": r.get("goal"), "observed": r.get("observed_text"), "met": r.get("met")}
+                                 for r in goals.get("rows") or []]}
     summary = read_json(results_dir / "executive-summary.json").get("summary") or {}
     if summary:
         out["executive_summary"] = {
@@ -169,6 +181,14 @@ def run_name(plan_path: Path | None) -> str:
     if parent and parent != "jmeter" and plan_path.parent.parent.name == "jmeter":
         return f"{parent}_{plan_path.stem}"
     return plan_path.stem
+
+
+def query_set_of(plan_path: Path | None) -> str | None:
+    """The set of a plan in queries/3-ready/jmeter/<set>/, else None."""
+    if plan_path is None:
+        return None
+    plan = Path(str(plan_path).replace("\\", "/"))
+    return plan.parent.name if plan.parent.parent.name == "jmeter" and plan.parent.name else None
 
 
 def archive_name(window: dict, plan_stem: str, label: str) -> str:
@@ -257,7 +277,7 @@ def main() -> int:
     plan_stem = run_name(plan_path)
 
     stage_id = stage_id_from_jtl(jtl)
-    stages_csv = args.stages_csv or pick_stages_csv(stage_id)
+    stages_csv = args.stages_csv or pick_stages_csv(stage_id, plan_path)
     log(f"stage id '{stage_id or '?'}' -> stages file {stages_csv.relative_to(REPO_ROOT) if stages_csv.is_relative_to(REPO_ROOT) else stages_csv}")
 
     # 1. Diagnose (optional)
@@ -294,6 +314,7 @@ def main() -> int:
         info = {
             "archived_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "plan": str(plan_path) if plan_path else None,
+            "query_set": query_set_of(plan_path),
             "label": args.label or None,
             "stage_id": stage_id,
             "stages_csv": str(stages_csv.relative_to(REPO_ROOT)) if stages_csv.is_relative_to(REPO_ROOT) else str(stages_csv),
@@ -327,7 +348,7 @@ def main() -> int:
         es = numbers.get("executive_summary") or {}
         if es:
             verdict = "PASS" if es.get("overall_pass") else "NOT MET"
-            print(f"Executive summary SLA check: {verdict}   cache hit rate {es.get('cache_hit_rate')}   diagnostics coverage {es.get('monitoring_coverage')}")
+            print(f"Executive summary {'goals' if numbers.get('goals') else 'SLA'} check: {verdict}   cache hit rate {es.get('cache_hit_rate')}   diagnostics coverage {es.get('monitoring_coverage')}")
     print(f"Diagnostics: {diagnostics}   Report: {'built' if report_ok else 'FAILED'}")
     if dest:
         print(f"Archived to: {rel(dest)}/")
