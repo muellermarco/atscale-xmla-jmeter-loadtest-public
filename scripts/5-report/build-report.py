@@ -59,9 +59,12 @@ LABEL_TARGET = re.compile(r" - Catalog: (.*?) - Model: (.*?)(?: - Threads: .*)?$
 
 
 def label_target(label: str) -> tuple[str, str] | None:
-    """(catalog, model) a sample ran against, from its label; None if absent."""
+    """(catalog, model) a sample ran against, from its label; None if absent
+    or if JMeter left a variable unresolved (e.g. ${CatalogName})."""
     m = LABEL_TARGET.search(label or "")
-    return (m.group(1), m.group(2)) if m else None
+    if not m or "${" in m.group(1) + m.group(2):
+        return None
+    return (m.group(1), m.group(2))
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -190,6 +193,35 @@ def load_diagnostics() -> list[dict]:
 
 def cache_hit(rec: dict) -> bool:
     return "CACHE" in (rec.get("optimization") or [])
+
+
+def env_target() -> tuple[str, str]:
+    """catalog/model from config/.env, for plans whose labels carry no target.
+    ATSCALE_TABLE may be `model`, `catalog/model` or a list (then no model)."""
+    catalog = _env.os.environ.get("ATSCALE_SCHEMA", "").strip()
+    table = _env.os.environ.get("ATSCALE_TABLE", "").strip()
+    if "," in table:
+        return catalog, ""
+    if "/" in table:
+        cat, _, model = table.partition("/")
+        return cat.strip(), model.strip()
+    return catalog, table
+
+
+def run_target(samples: list[dict]) -> dict:
+    """The catalog and model a one-target run ran against: from the sample
+    labels, which JMeter resolved at run time, else from config/.env."""
+    targets = {s["target"] for s in samples if s.get("target")}
+    if len(targets) == 1:
+        catalog, model = next(iter(targets))
+        return {"catalog": catalog, "model": model, "source": "results.jtl labels"}
+    catalog, model = env_target()
+    return {"catalog": catalog, "model": model, "source": "config/.env"}
+
+
+def target_text(target: dict) -> str:
+    parts = [p for p in (target.get("catalog"), target.get("model")) if p]
+    return " / ".join(parts) or "n/a"
 
 
 def build_target_rows(samples: list[dict], diagnostics: list[dict]) -> list[dict]:
@@ -418,7 +450,7 @@ def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
     if meta.get("targets"):
         lines.append(f"- **Targets:** {len([t for t in meta['targets'] if t['model']])} catalog/model pairs (see Per-target breakdown)")
     else:
-        lines.append(f"- **Model:** {meta.get('model', 'n/a')}")
+        lines.append(f"- **Catalog / model:** {meta.get('model', 'n/a')}")
     lines.append(f"- **Run window:** {meta['start']} -> {meta['end']}")
     if meta.get("query_set"):
         window = meta.get("export_window") or {}
@@ -825,7 +857,7 @@ def render_dashboard_html(rows: list[dict], meta: dict, diagnostics: list[dict])
 <div class="meta">
 Sourced entirely from AtScale's own query log (<code>GET /v1/query</code>) -- no JMeter client timing anywhere on this page.
 See <code>summary-report.html</code> for the client-vs-AtScale latency gap.<br>
-Model: {meta.get('model', 'n/a')} &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')}
+Catalog / model: {html.escape(meta.get('model', 'n/a'))} &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')}
 </div>
 <div class="tiles">{tiles_html}</div>
 <section>
@@ -1078,7 +1110,7 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
         if summary["failures"] else "<p>No failures.</p>"
     )
 
-    model = meta.get("model", "n/a")
+    model = html.escape(meta.get("model", "n/a"))
     if meta.get("targets"):
         target_rows_html = "".join(
             f"<tr><td>{html.escape(t['catalog'])}</td><td>{html.escape(t['model'])}</td><td>{t['samples']}</td>"
@@ -1089,7 +1121,7 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
                        f"{target_rows_html}</table>")
     else:
         model_table = (
-            "<table class='model'><tr><th>Model</th><th>Executions</th><th>Success</th><th>P95</th></tr>"
+            "<table class='model'><tr><th>Catalog / model</th><th>Executions</th><th>Success</th><th>P95</th></tr>"
             f"<tr><td>{model}</td><td>{summary['total']}</td><td>{summary['success_rate'] * 100:.2f}%</td><td>{fmt_ms(summary['p95_all'])}</td></tr></table>"
         )
 
@@ -1113,7 +1145,7 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
 <h1>AtScale semantic layer -- load test</h1>
 <div class="meta">
 Endpoint: <code>{meta.get('xmla_endpoint', 'n/a')}</code>{f" &middot; SQL: <code>{meta['sql_endpoint']}</code>" if meta.get('sql_endpoint') else ""}<br>
-Model/catalog: <code>{model}</code> &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')} &middot; Measured span {summary['span_s']:.1f} s<br>
+Catalog / model: <code>{model}</code> &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')} &middot; Measured span {summary['span_s']:.1f} s<br>
 Pacing: {meta.get('pacing', 'n/a')}{_set_line_html(meta)}
 </div>
 <div class="banner {banner_status}">{banner_status}</div>
@@ -1212,7 +1244,6 @@ def main() -> None:
         "xmla_endpoint": _env.mask_xmla(window.get("xmla_endpoint", _env.os.environ.get("XMLA_ENDPOINT", ""))),
         "sql_endpoint": (window.get("sql_endpoint") or "").split("?")[0],
         "api_base": _env.os.environ.get("ATSCALE_API_BASE", ""),
-        "model": _env.os.environ.get("ATSCALE_SCHEMA", ""),
         "start": window.get("start", "n/a"),
         "end": window.get("end", "n/a"),
         "pacing": pacing_from_samples(samples),
@@ -1223,7 +1254,10 @@ def main() -> None:
     if goals:
         meta["goals"] = goals
     target_rows = build_target_rows(samples, diagnostics)
-    if target_rows:
+    if not target_rows:
+        meta["target"] = run_target(samples)
+        meta["model"] = target_text(meta["target"])
+    else:
         meta["model"] = f"{len([t for t in target_rows if t['model']])} catalog/model targets"
         meta["targets"] = target_rows
 

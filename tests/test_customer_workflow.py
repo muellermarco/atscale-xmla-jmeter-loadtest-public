@@ -401,6 +401,36 @@ class PlanTimeout(unittest.TestCase):
         self.assertIn('<stringProp name="queryTimeout">${QueryTimeoutSec}</stringProp>', text)
 
 
+class ReportTarget(unittest.TestCase):
+    ENV = {"ATSCALE_SCHEMA": "Other Catalog", "ATSCALE_TABLE": "Other Model"}
+
+    def test_labels_win_over_env(self):
+        # The .env names another model than the run used: the labels decide.
+        samples = [sample(100, target=("Sales Insights - SF", "Internet Sales"))]
+        with mock.patch.dict(os.environ, self.ENV):
+            target = report.run_target(samples)
+        self.assertEqual((target["catalog"], target["model"]), ("Sales Insights - SF", "Internet Sales"))
+        self.assertEqual(report.target_text(target), "Sales Insights - SF / Internet Sales")
+
+    def test_env_fallback_without_labels(self):
+        samples = [sample(100)]
+        with mock.patch.dict(os.environ, self.ENV):
+            self.assertEqual(report.target_text(report.run_target(samples)), "Other Catalog / Other Model")
+        unresolved = "Q01 MDX a - Label: x - Catalog: ${CatalogName} - Model: ${ModelName} - Threads: 1"
+        self.assertIsNone(report.label_target(unresolved))
+        with mock.patch.dict(os.environ, {"ATSCALE_SCHEMA": "x", "ATSCALE_TABLE": "cat/m"}):
+            self.assertEqual(report.env_target(), ("cat", "m"))
+        with mock.patch.dict(os.environ, {"ATSCALE_SCHEMA": "x", "ATSCALE_TABLE": "a/m1,m2"}):
+            self.assertEqual(report.env_target(), ("x", ""))
+
+    def test_run_info_uses_report_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = {"target": {"catalog": "C", "model": "M", "source": "results.jtl labels"}}
+            (Path(tmp) / "summary.json").write_text(json.dumps({"meta": meta}))
+            with mock.patch.dict(os.environ, self.ENV):
+                self.assertEqual(process.run_targets(Path(tmp)), {"catalog": "C", "model": "M"})
+
+
 class ReportGoals(unittest.TestCase):
     def test_goals_meta(self):
         samples = [sample(1000, stage="loadtest-3u", ts=i) for i in range(5)]

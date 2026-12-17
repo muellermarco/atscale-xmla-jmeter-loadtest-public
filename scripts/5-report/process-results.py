@@ -166,9 +166,14 @@ def headline_numbers(results_dir: Path) -> dict:
 
 
 def run_targets(results_dir: Path) -> dict:
-    """catalog/model of a one-target run (from config/.env, as before), or the
-    per-target rows build-report.py found in a multi-target run."""
-    targets = (read_json(results_dir / "summary.json").get("meta") or {}).get("targets")
+    """catalog/model of a one-target run, or the per-target rows of a
+    multi-target run: both as build-report.py read them from the sample
+    labels. config/.env only for a report that has neither."""
+    meta = read_json(results_dir / "summary.json").get("meta") or {}
+    target = meta.get("target")
+    if target:
+        return {"catalog": target.get("catalog", ""), "model": target.get("model", "")}
+    targets = meta.get("targets")
     if targets:
         return {"targets": [{k: t.get(k) for k in ("catalog", "model", "samples", "errors", "p95", "cache_hit_rate")}
                             for t in targets]}
