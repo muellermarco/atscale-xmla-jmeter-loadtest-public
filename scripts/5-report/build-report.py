@@ -20,6 +20,7 @@ In a plan that mixes XMLA and SQL, the phase breakdown covers the XMLA queries.
 """
 import argparse
 import csv
+import html
 import json
 import math
 import re
@@ -41,6 +42,15 @@ RUN_WINDOW_PATH = RESULTS_DIR / "run-window.json"
 EVENT_NAMES = ["Inbound Query", "Planning", "Outbound", "Result Processing"]
 # generate-jmx.py sampler labels start "Q07 MDX <id> - ...": the language is the second word.
 LABEL_LANGUAGE = re.compile(r"^Q\d+ (MDX|DAX|SQL)\b")
+# Inline labels carry "... - Catalog: <c> - Model: <m> - Threads: ..", the
+# CSV-driven plans of a multi-target set "XMLA Execute - Catalog: <c> - Model: <m>".
+LABEL_TARGET = re.compile(r" - Catalog: (.*?) - Model: (.*?)(?: - Threads: .*)?$")
+
+
+def label_target(label: str) -> tuple[str, str] | None:
+    """(catalog, model) a sample ran against, from its label; None if absent."""
+    m = LABEL_TARGET.search(label or "")
+    return (m.group(1), m.group(2)) if m else None
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -73,6 +83,7 @@ def load_jtl_samples() -> list[dict]:
                 {
                     "stage": stage,
                     "language": lang.group(1) if lang else "",
+                    "target": label_target(row.get("label", "")),
                     "elapsed": float(row.get("elapsed", 0) or 0),
                     "success": row.get("success", "").lower() == "true",
                     "query_id": query_id,
@@ -167,6 +178,43 @@ def load_diagnostics() -> list[dict]:
 
 def cache_hit(rec: dict) -> bool:
     return "CACHE" in (rec.get("optimization") or [])
+
+
+def build_target_rows(samples: list[dict], diagnostics: list[dict]) -> list[dict]:
+    """One row per (catalog, model) the samples ran against: samples, error
+    rate, P50/P95, throughput share and cache-hit rate. [] for a run with
+    fewer than two targets, so one-target reports stay as they were.
+    Throughput uses the whole run's span, so the rows add up to the total."""
+    targets = sorted({s["target"] for s in samples if s.get("target")})
+    if len(targets) < 2:
+        return []
+    timed = [s for s in samples if s["timestamp_ms"]]
+    span_s = ((max(s["timestamp_ms"] + s["elapsed"] for s in timed) - min(s["timestamp_ms"] for s in timed)) / 1000.0) if timed else 0.0
+    by_id = {d["queryId"]: d for d in diagnostics if d.get("queryId")}
+    rows = []
+    for catalog, model in targets:
+        group = [s for s in samples if s.get("target") == (catalog, model)]
+        ok = [s for s in group if s["success"]]
+        elapsed = [s["elapsed"] for s in group]
+        matched = [by_id[s["query_id"]] for s in group if s["query_id"] in by_id]
+        rows.append({
+            "catalog": catalog,
+            "model": model,
+            "samples": len(group),
+            "errors": len(group) - len(ok),
+            "error_rate": (len(group) - len(ok)) / len(group) if group else None,
+            "p50": percentile(elapsed, 50) if elapsed else None,
+            "p95": percentile(elapsed, 95) if elapsed else None,
+            "throughput_success": (len(ok) / span_s) if span_s > 0 else 0.0,
+            "matched": len(matched),
+            "cache_hit_rate": (sum(1 for d in matched if cache_hit(d)) / len(matched)) if matched else None,
+        })
+    unlabeled = sum(1 for s in samples if not s.get("target"))
+    if unlabeled:
+        rows.append({"catalog": "(no target in label)", "model": "", "samples": unlabeled, "errors": None,
+                     "error_rate": None, "p50": None, "p95": None, "throughput_success": None, "matched": 0,
+                     "cache_hit_rate": None})
+    return rows
 
 
 def event_durations(rec: dict, name: str) -> list[float]:
@@ -325,7 +373,10 @@ def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
     if meta.get("sql_endpoint"):
         lines.append(f"- **AtScale SQL endpoint:** {meta['sql_endpoint']}")
     lines.append(f"- **API base:** {meta['api_base']}")
-    lines.append(f"- **Model:** {meta.get('model', 'n/a')}")
+    if meta.get("targets"):
+        lines.append(f"- **Targets:** {len([t for t in meta['targets'] if t['model']])} catalog/model pairs (see Per-target breakdown)")
+    else:
+        lines.append(f"- **Model:** {meta.get('model', 'n/a')}")
     lines.append(f"- **Run window:** {meta['start']} -> {meta['end']}")
     join_note = (
         "exact `queryId` join (results.jtl's atscale_query_id column)"
@@ -345,6 +396,19 @@ def render_markdown(rows: list[dict], meta: dict, join_mode: str) -> str:
         )
     lines.append("")
     lines.append(f"**Verdict:** {overall_verdict(rows)}\n")
+
+    if meta.get("targets"):
+        lines.append("## Per-target breakdown\n")
+        lines.append("| Catalog | Model | Samples | Error rate | P50 | P95 | Successful throughput | Cache hit rate |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for t in meta["targets"]:
+            qps = "n/a" if t["throughput_success"] is None else f"{t['throughput_success']:.2f} q/s"
+            lines.append(
+                f"| {t['catalog']} | {t['model']} | {t['samples']} | {fmt_pct(t['error_rate'])} "
+                f"| {fmt_ms(t['p50'])} | {fmt_ms(t['p95'])} | {qps} | {fmt_pct(t['cache_hit_rate'])} |"
+            )
+        lines.append("\n*Throughput is each target's successful queries over the whole run's span, so the rows add up to the total. "
+                     "Cache hit rate counts only samples matched to AtScale diagnostics.*\n")
 
     lines.append("## Duration breakdown\n")
     lines.append("| Stage | Inbound (avg/P95) | Planning (avg/P95) | Outbound (avg/P95) | Result Proc (avg/P95) | Total avg/P95 (AtScale) | Warehouse/cache wait (avg/P95) | Cache hit rate |")
@@ -925,6 +989,11 @@ def build_executive_summary(samples: list[dict], diagnostics: list[dict], meta: 
     }
 
 
+def _success_pct(target: dict) -> str:
+    rate = target.get("error_rate")
+    return "n/a" if rate is None else f"{(1 - rate) * 100:.2f}%"
+
+
 def render_executive_summary_html(summary: dict, meta: dict) -> str:
     banner_status = "PASS" if summary["overall_pass"] else "FAIL"
     tiles = [
@@ -949,10 +1018,19 @@ def render_executive_summary_html(summary: dict, meta: dict) -> str:
     )
 
     model = meta.get("model", "n/a")
-    model_table = (
-        "<table class='model'><tr><th>Model</th><th>Executions</th><th>Success</th><th>P95</th></tr>"
-        f"<tr><td>{model}</td><td>{summary['total']}</td><td>{summary['success_rate'] * 100:.2f}%</td><td>{fmt_ms(summary['p95_all'])}</td></tr></table>"
-    )
+    if meta.get("targets"):
+        target_rows_html = "".join(
+            f"<tr><td>{html.escape(t['catalog'])}</td><td>{html.escape(t['model'])}</td><td>{t['samples']}</td>"
+            f"<td>{_success_pct(t)}</td><td>{fmt_ms(t['p95'])}</td><td>{fmt_pct(t['cache_hit_rate'])}</td></tr>"
+            for t in meta["targets"]
+        )
+        model_table = ("<table class='model'><tr><th>Catalog</th><th>Model</th><th>Executions</th><th>Success</th><th>P95</th><th>Cache hit rate</th></tr>"
+                       f"{target_rows_html}</table>")
+    else:
+        model_table = (
+            "<table class='model'><tr><th>Model</th><th>Executions</th><th>Success</th><th>P95</th></tr>"
+            f"<tr><td>{model}</td><td>{summary['total']}</td><td>{summary['success_rate'] * 100:.2f}%</td><td>{fmt_ms(summary['p95_all'])}</td></tr></table>"
+        )
 
     curve = _percentile_curve_svg(summary["elapsed_all"])
 
@@ -1032,6 +1110,10 @@ def main() -> None:
         "pacing": pacing_from_samples(samples),
         "join_mode": join_mode,
     }
+    target_rows = build_target_rows(samples, diagnostics)
+    if target_rows:
+        meta["model"] = f"{len([t for t in target_rows if t['model']])} catalog/model targets"
+        meta["targets"] = target_rows
 
     md = render_markdown(rows, meta, join_mode)
     (RESULTS_DIR / "summary-report.md").write_text(md)

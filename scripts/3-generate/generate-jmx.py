@@ -19,6 +19,17 @@ with the PostgreSQL JDBC driver in vendor/jdbc/. Each user gets its own
 connection. Only --mode inline and --all-stages support SQL. A set can mix
 MDX, DAX and SQL: every user runs all of them in one fixed order.
 
+Multi-target sets: a set can hold queries of several catalogs and models
+(export-queries.py --model a/m1,m2). Each query keeps the catalog and model
+it was logged under. Inline plans then get one numbered variable pair per
+target, CatalogName_1/ModelName_1, CatalogName_2/ModelName_2, ..., numbered
+in sorted (catalog, model) order; each variable's description names its
+target, and -JCatalogName_2=... retargets one of them at run time. A set
+with one target keeps the plain CatalogName/ModelName pair. CSV-driven plans
+(all-queries, loopcount, ramp) send each envelope as converted and add the
+catalog and model to the sampler label, so build-report.py can break the
+results down per target.
+
 Idempotent: re-run any time convert-queries.py changes the set. It always
 regenerates query-manifest.csv and the plans from scratch -- don't hand-edit
 the .jmx, edits will be overwritten.
@@ -101,45 +112,63 @@ def scan_recorded_queries(recorded_dir: Path) -> list[dict]:
                 "weight": int(meta.get("weight", 1)),
                 "model": meta.get("model", ""),
                 "source_client": meta.get("source_client", ""),
+                "catalog": meta.get("xmla_catalog", ""),
             }
         )
     return rows
 
 
-def write_manifest(rows: list[dict], manifest_csv: Path) -> None:
+def targets_of(rows: list[dict]) -> list[tuple[str, str]]:
+    """Distinct (catalog, model) pairs of converted queries, sorted: the
+    numbering of the per-target variables (target 1 = first pair)."""
+    return sorted({(r.get("catalog", ""), r.get("model", "")) for r in rows})
+
+
+# Selection CSV columns. Multi-target sets add catalog and model, which the
+# CSV Data Set reads into ${catalog}/${model} for the sampler label.
+SELECTION_COLUMNS = ["queryfile"]
+TAGGED_SELECTION_COLUMNS = ["queryfile", "catalog", "model"]
+
+
+def _selection_row(row: dict, tagged: bool) -> list[str]:
+    return [row["filename"], row.get("catalog", ""), row.get("model", "")] if tagged else [row["filename"]]
+
+
+def write_manifest(rows: list[dict], manifest_csv: Path, tagged: bool = False) -> None:
     manifest_csv.parent.mkdir(parents=True, exist_ok=True)
+    fields = ["filename", "weight", "model", "source_client"] + (["catalog"] if tagged else [])
     with manifest_csv.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["filename", "weight", "model", "source_client"])
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     print(f"{len(rows)} recorded quer{'y' if len(rows) == 1 else 'ies'} -> {manifest_csv}")
 
 
-def write_selection_csv(rows: list[dict], seed: int | None, out_path: Path) -> None:
+def write_selection_csv(rows: list[dict], seed: int | None, out_path: Path, tagged: bool = False) -> None:
     expanded = []
     for row in rows:
-        expanded.extend([row["filename"]] * max(1, row["weight"]))
+        expanded.extend([row] * max(1, row.get("weight", 1)))
     rng = random.Random(seed)
     rng.shuffle(expanded)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["queryfile"])
-        for filename in expanded:
-            writer.writerow([filename])
+        writer.writerow(TAGGED_SELECTION_COLUMNS if tagged else SELECTION_COLUMNS)
+        for row in expanded:
+            writer.writerow(_selection_row(row, tagged))
     print(f"{len(expanded)} weighted/shuffled row(s) -> {out_path}")
 
 
-def write_all_queries_csv(rows: list[dict], out_path: Path) -> int:
+def write_all_queries_csv(rows: list[dict], out_path: Path, tagged: bool = False) -> int:
     """One row per distinct recorded query, fixed source-file order, no weight
     duplication -- for a "fire every recorded query once" test rather than
     the ramp schedule's weighted/shuffled long-run sampling."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["queryfile"])
+        writer.writerow(TAGGED_SELECTION_COLUMNS if tagged else SELECTION_COLUMNS)
         for row in rows:
-            writer.writerow([row["filename"]])
+            writer.writerow(_selection_row(row, tagged))
     return len(rows)
 
 
@@ -169,20 +198,29 @@ def _header_manager(name: str, headers: dict[str, str]) -> str:
         <hashTree/>"""
 
 
-def _csv_data_set(filename: str = "queries/3-ready/jmeter/query-selection.csv", share_mode: str = "shareMode.group") -> str:
+def _csv_data_set(filename: str = "queries/3-ready/jmeter/query-selection.csv", share_mode: str = "shareMode.group", tagged: bool = False) -> str:
+    # tagged: the multi-target columns; quotedData because a catalog or model
+    # name may contain a comma (csv.writer quotes it then).
+    columns = TAGGED_SELECTION_COLUMNS if tagged else SELECTION_COLUMNS
     return f"""
         <CSVDataSet guiclass="TestBeanGUI" testclass="CSVDataSet" testname="CSV Data Set Config" enabled="true">
           <stringProp name="delimiter">,</stringProp>
           <stringProp name="fileEncoding">UTF-8</stringProp>
           <stringProp name="filename">{escape(filename)}</stringProp>
           <boolProp name="ignoreFirstLine">true</boolProp>
-          <boolProp name="quotedData">false</boolProp>
+          <boolProp name="quotedData">{"true" if tagged else "false"}</boolProp>
           <boolProp name="recycle">true</boolProp>
           <stringProp name="shareMode">{share_mode}</stringProp>
           <boolProp name="stopThread">false</boolProp>
-          <stringProp name="variableNames">queryfile</stringProp>
+          <stringProp name="variableNames">{",".join(columns)}</stringProp>
         </CSVDataSet>
         <hashTree/>"""
+
+
+# Sampler label of the CSV-driven plans. Multi-target plans add the target in
+# the same "Catalog: .. - Model: .." form as the inline plans' labels.
+CSV_SAMPLER_NAME = "XMLA Execute"
+TAGGED_CSV_SAMPLER_NAME = "XMLA Execute - Catalog: ${catalog} - Model: ${model}"
 
 
 def _relpath(target: Path, start_dir: Path) -> str:
@@ -395,7 +433,7 @@ def _response_assertions() -> str:
           <hashTree/>"""
 
 
-def _thread_group(stage: dict, recorded_dir_rel: str, csv_filename: str) -> str:
+def _thread_group(stage: dict, recorded_dir_rel: str, csv_filename: str, tagged: bool = False) -> str:
     name = f"{stage['stage']} - {stage['purpose']}"[:120]
     target_level = stage["users_max"]
     ramp_up = stage["ramp_up_sec"]
@@ -403,7 +441,8 @@ def _thread_group(stage: dict, recorded_dir_rel: str, csv_filename: str) -> str:
     think_min = float(stage["think_min_sec"])
     think_max = float(stage["think_max_sec"])
 
-    sampler_block = _http_sampler(recorded_dir_rel).replace("__THINK_TIME__", _think_time_timer(think_min, think_max))
+    sampler_name = TAGGED_CSV_SAMPLER_NAME if tagged else CSV_SAMPLER_NAME
+    sampler_block = _http_sampler(recorded_dir_rel, name=sampler_name).replace("__THINK_TIME__", _think_time_timer(think_min, think_max))
 
     return f"""
       <com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup guiclass="com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroupGui" testclass="com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup" testname="{escape(name)}" enabled="true">
@@ -418,7 +457,7 @@ def _thread_group(stage: dict, recorded_dir_rel: str, csv_filename: str) -> str:
         <stringProp name="Unit">S</stringProp>
       </com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup>
       <hashTree>
-{_csv_data_set(csv_filename)}
+{_csv_data_set(csv_filename, tagged=tagged)}
 {sampler_block}
       </hashTree>"""
 
@@ -514,12 +553,12 @@ def _wrap_test_plan(thread_groups_xml: str, extra_udvs: list[tuple[str, str, str
 """
 
 
-def render_jmx(stages: list[dict], recorded_dir_rel: str, csv_filename: str) -> str:
-    thread_groups = "\n".join(_thread_group(s, recorded_dir_rel, csv_filename) for s in stages)
+def render_jmx(stages: list[dict], recorded_dir_rel: str, csv_filename: str, tagged: bool = False) -> str:
+    thread_groups = "\n".join(_thread_group(s, recorded_dir_rel, csv_filename, tagged) for s in stages)
     return _wrap_test_plan(thread_groups)
 
 
-def _standard_thread_group(name: str, threads: int, loops: int, ramp_up_sec: int, csv_filename: str, share_mode: str, recorded_dir_rel: str, think_min: float = 0.0, think_max: float = 0.0) -> str:
+def _standard_thread_group(name: str, threads: int, loops: int, ramp_up_sec: int, csv_filename: str, share_mode: str, recorded_dir_rel: str, think_min: float = 0.0, think_max: float = 0.0, tagged: bool = False) -> str:
     """A plain core JMeter ThreadGroup + LoopController -- no bzm plugin needed.
 
     Each thread is inherently synchronous already: a JMeter sampler blocks
@@ -537,7 +576,8 @@ def _standard_thread_group(name: str, threads: int, loops: int, ramp_up_sec: int
     the group instead (used by the plain N-users-x-M-queries loopcount mode,
     where "which of the N threads gets which query" doesn't matter).
     """
-    sampler_block = _http_sampler(recorded_dir_rel).replace("__THINK_TIME__", _think_time_timer(think_min, think_max))
+    sampler_name = TAGGED_CSV_SAMPLER_NAME if tagged else CSV_SAMPLER_NAME
+    sampler_block = _http_sampler(recorded_dir_rel, name=sampler_name).replace("__THINK_TIME__", _think_time_timer(think_min, think_max))
     return f"""
       <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="{escape(name)}" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
@@ -553,12 +593,12 @@ def _standard_thread_group(name: str, threads: int, loops: int, ramp_up_sec: int
         <boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp>
       </ThreadGroup>
       <hashTree>
-{_csv_data_set(csv_filename, share_mode)}
+{_csv_data_set(csv_filename, share_mode, tagged)}
 {sampler_block}
       </hashTree>"""
 
 
-def render_jmx_loopcount(threads: int, loops: int, ramp_up_sec: int, stage_id: str = "loadtest", csv_filename: str = "queries/3-ready/jmeter/query-selection.csv", share_mode: str = "shareMode.group", recorded_dir_rel: str = "queries/2-converted", think_min: float = 0.0, think_max: float = 0.0, cycles: int = 1) -> str:
+def render_jmx_loopcount(threads: int, loops: int, ramp_up_sec: int, stage_id: str = "loadtest", csv_filename: str = "queries/3-ready/jmeter/query-selection.csv", share_mode: str = "shareMode.group", recorded_dir_rel: str = "queries/2-converted", think_min: float = 0.0, think_max: float = 0.0, cycles: int = 1, tagged: bool = False) -> str:
     # Keep the "<stage_id> - <description>" shape build-report.py's threadName
     # split relies on (see load_jtl_samples) -- JMeter appends " N-M" per
     # thread after this, so splitting on the first " - " must still land on
@@ -572,24 +612,33 @@ def render_jmx_loopcount(threads: int, loops: int, ramp_up_sec: int, stage_id: s
         total_loops = loops
         desc = f"{threads} users x {loops} queries each ({threads * loops} total)"
     name = f"{stage_id} - {desc}, {_think_time_label(think_min, think_max)}"
-    return _wrap_test_plan(_standard_thread_group(name, threads, total_loops, ramp_up_sec, csv_filename, share_mode, recorded_dir_rel, think_min, think_max))
+    return _wrap_test_plan(_standard_thread_group(name, threads, total_loops, ramp_up_sec, csv_filename, share_mode, recorded_dir_rel, think_min, think_max, tagged))
 
 
 STATEMENT_RE = re.compile(r"<Statement>(.*?)</Statement>", re.S)
 
 
-def _inline_envelope(xml_text: str, model: str) -> str:
+def _inline_envelope(xml_text: str, model: str, suffix: str = "") -> str:
     """Turn a recorded envelope into a JMeter-variable-driven one: Catalog ->
     ${CatalogName}, DAX Cube -> ${ModelName}, MDX `FROM [model]` -> `FROM
     [${ModelName}]`. Everything else (the statement, Format, AxisFormat)
     stays exactly as recorded, so the plan is the same query under a
     switchable catalog/model -- editable in the JMeter GUI's User Defined
     Variables, or via -JCatalogName/-JModelName (run-test.sh/.bat pass
-    ATSCALE_SCHEMA/ATSCALE_TABLE from config/.env)."""
-    text = re.sub(r"<Catalog>[^<]*</Catalog>", "<Catalog>${CatalogName}</Catalog>", xml_text)
-    text = re.sub(r"<Cube>[^<]*</Cube>", "<Cube>${ModelName}</Cube>", text)
+    ATSCALE_SCHEMA/ATSCALE_TABLE from config/.env). suffix "_2" uses the
+    variables of target 2 (CatalogName_2/ModelName_2) of a multi-target plan,
+    wrapped in __escapeXml: JMeter puts a variable into the SOAP body as it
+    is, and a name such as "R&D" would break the XML. One-target plans keep
+    the bare ${CatalogName}/${ModelName} they always had."""
+    if suffix:
+        catalog_var = f"${{__escapeXml(${{CatalogName{suffix}}})}}"
+        model_var = f"${{__escapeXml(${{ModelName{suffix}}})}}"
+    else:
+        catalog_var, model_var = "${CatalogName}", "${ModelName}"
+    text = re.sub(r"<Catalog>[^<]*</Catalog>", lambda _m: f"<Catalog>{catalog_var}</Catalog>", xml_text)
+    text = re.sub(r"<Cube>[^<]*</Cube>", lambda _m: f"<Cube>{model_var}</Cube>", text)
     if model:
-        text = re.sub(rf"FROM\s*\[{re.escape(model)}\]", "FROM [${ModelName}]", text, flags=re.I)
+        text = re.sub(rf"FROM\s*\[{re.escape(model)}\]", lambda _m: f"FROM [{model_var}]", text, flags=re.I)
     return text
 
 
@@ -597,20 +646,36 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _inline_sql(sql_text: str, model: str, catalog: str) -> str:
+def _inline_sql(sql_text: str, model: str, catalog: str, suffix: str = "") -> str:
     """SQL statement with the quoted catalog (schema) and model (table) names
     replaced by "${CatalogName}" and "${ModelName}", the SQL counterpart of
     _inline_envelope. Over the PostgreSQL wire protocol AtScale shows a
     catalog as a schema and a model as a table, e.g.
     "Sales Insights - SF"."Internet Sales"."""
     text = sql_text
-    for name, var in ((model, "${ModelName}"), (catalog, "${CatalogName}")):
+    for name, var in ((model, f"${{ModelName{suffix}}}"), (catalog, f"${{CatalogName{suffix}}}")):
         if name:
             text = text.replace(_quoted(name), f'"{var}"')
     return text
 
 
-def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycles: int, ramp_up_sec: int | str, think_min: float, think_max: float, catalog_default: str, model_default: str, label_default: str) -> str:
+def _fn_arg(value: str) -> str:
+    """A value as a JMeter function argument: commas escaped."""
+    return value.replace("\\", "\\\\").replace(",", "\\,")
+
+
+def target_udvs(targets: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """CatalogName_N/ModelName_N variables, one pair per target."""
+    udvs = []
+    for i, (catalog, model) in enumerate(targets, 1):
+        udvs.append((f"CatalogName_{i}", f"${{__P(CatalogName_{i},{_fn_arg(catalog)})}}",
+                     f"Target {i}: XMLA Catalog for the queries logged on catalog {catalog!r}, model {model!r}"))
+        udvs.append((f"ModelName_{i}", f"${{__P(ModelName_{i},{_fn_arg(model)})}}",
+                     f"Target {i}: cube/model (MDX FROM [..] and DAX Cube) for the queries logged on catalog {catalog!r}, model {model!r}"))
+    return udvs
+
+
+def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycles: int, ramp_up_sec: int | str, think_min: float, think_max: float, catalog_default: str, model_default: str, label_default: str, targets: list[tuple[str, str]] | None = None) -> str:
     """One HTTP sampler per recorded query with the SOAP body written into
     the .jmx -- the shape of AtScale's internal TPC-DS benchmark plan
     (one JDBC sampler per query, each with its own timer), on XMLA. Every
@@ -628,17 +693,24 @@ def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycle
     ${__P(RampUpSeconds,${NumberOfThreads})} UDV resolves to 0 (checked with
     JMeter 5.6, ramp-up=0 in the log); on the ThreadGroup any expression
     resolves fine. The plain ${NumberOfThreads} is what shows in the GUI's
-    Ramp-up field, which is why it's preferred over a property fallback."""
+    Ramp-up field, which is why it's preferred over a property fallback.
+
+    targets: the set's (catalog, model) pairs (targets_of). With more than
+    one, each query uses its own target's CatalogName_N/ModelName_N pair and
+    catalog_default/model_default are not used."""
     n = len(queries)
     timer = _think_time_timer(think_min, think_max)
+    multi = bool(targets) and len(targets) > 1
+    number = {t: i for i, t in enumerate(targets or [], 1)}
     samplers = []
     for i, q in enumerate(queries, 1):
-        name = (f"Q{i:02d} {q['language']} {q['source_id'][:8] or q['filename']} - Label: ${{Label}} - Catalog: ${{CatalogName}}"
-                f" - Model: ${{ModelName}} - Threads: ${{NumberOfThreads}} - Loops: ${{NumberOfLoops}}")
+        sfx = f"_{number[(q['catalog'], q['model'])]}" if multi else ""
+        name = (f"Q{i:02d} {q['language']} {q['source_id'][:8] or q['filename']} - Label: ${{Label}} - Catalog: ${{CatalogName{sfx}}}"
+                f" - Model: ${{ModelName{sfx}}} - Threads: ${{NumberOfThreads}} - Loops: ${{NumberOfLoops}}")
         if q["language"] == "SQL":
-            sampler = _jdbc_sampler(_inline_sql(q["body"], q["model"], q["catalog"]), name)
+            sampler = _jdbc_sampler(_inline_sql(q["body"], q["model"], q["catalog"], sfx), name)
         else:
-            sampler = _http_sampler(body=_inline_envelope(q["body"], q["model"]), name=name)
+            sampler = _http_sampler(body=_inline_envelope(q["body"], q["model"], sfx), name=name)
         samplers.append(sampler.replace("__THINK_TIME__", timer))
     ramp_follows_threads = ramp_up_sec == "threads"
     ramp_expr = "${NumberOfThreads}" if ramp_follows_threads else "${RampUpSeconds}"
@@ -661,9 +733,14 @@ def render_jmx_inline(queries: list[dict], *, stage_id: str, threads: int, cycle
       <hashTree>
 {"".join(samplers)}
       </hashTree>"""
-    udvs = [
-        ("CatalogName", f"${{__P(CatalogName,{catalog_default})}}", "XMLA Catalog property (branch-qualified catalog NAME, e.g. AtScaleModels_main) -- run-test.sh/.bat pass ATSCALE_SCHEMA from config/.env"),
-        ("ModelName", f"${{__P(ModelName,{model_default})}}", "Cube/model the queries run against (MDX FROM [..] and DAX Cube) -- run-test.sh/.bat pass ATSCALE_TABLE from config/.env"),
+    if multi:
+        udvs = target_udvs(targets)
+    else:
+        udvs = [
+            ("CatalogName", f"${{__P(CatalogName,{catalog_default})}}", "XMLA Catalog property (branch-qualified catalog NAME, e.g. AtScaleModels_main) -- run-test.sh/.bat pass ATSCALE_SCHEMA from config/.env"),
+            ("ModelName", f"${{__P(ModelName,{model_default})}}", "Cube/model the queries run against (MDX FROM [..] and DAX Cube) -- run-test.sh/.bat pass ATSCALE_TABLE from config/.env"),
+        ]
+    udvs += [
         ("NumberOfThreads", f"${{__P(NumberOfThreads,{threads})}}", "Concurrent users"),
         ("NumberOfLoops", f"${{__P(NumberOfLoops,{cycles})}}", "How many times each user runs the whole query sequence"),
     ]
@@ -718,7 +795,7 @@ def _load_cache_flags():
     return module
 
 
-def generate_all_stages(queries: list[dict], qs: "_paths.QuerySet", stages_csv: Path, *, catalog_default: str, model_default: str, label_default: str) -> None:
+def generate_all_stages(queries: list[dict], qs: "_paths.QuerySet", stages_csv: Path, *, catalog_default: str, model_default: str, label_default: str, targets: list[tuple[str, str]] | None = None) -> None:
     """One inline plan with cache/aggregate switches per stage row that has a plan_file."""
     flags = _load_cache_flags()
     defaults = {name: "true" for name, _props, _desc in flags.FLAGS}
@@ -739,12 +816,19 @@ def generate_all_stages(queries: list[dict], qs: "_paths.QuerySet", stages_csv: 
             ramp_up_sec="threads" if ramp == users else ramp,
             think_min=think_min, think_max=think_max,
             catalog_default=catalog_default, model_default=model_default, label_default=label_default,
+            targets=targets,
         )
         text = flags.add_properties(flags.add_udvs(text, defaults))
         text = text.replace("-- do not hand-edit.", "-- do not hand-edit. Cache/aggregate flags added by scripts/3-generate/add-cache-flags.py.", 1)
         plan.write_text(text, encoding="utf-8")
         print(f"{stage['stage']}: {users} users x {len(queries)} queries, ramp-up {ramp}s, {_think_time_label(think_min, think_max)} -> {plan.relative_to(REPO_ROOT)}")
-    print(f"Set {qs.name}: {len(stages)} plan(s), CatalogName={catalog_default} ModelName={model_default}")
+    print(f"Set {qs.name}: {len(stages)} plan(s), {_defaults_desc(catalog_default, model_default, targets)}")
+
+
+def _defaults_desc(catalog_default: str, model_default: str, targets: list[tuple[str, str]] | None) -> str:
+    if targets and len(targets) > 1:
+        return f"{len(targets)} targets: " + ", ".join(f"CatalogName_{i}={c} ModelName_{i}={m}" for i, (c, m) in enumerate(targets, 1))
+    return f"CatalogName={catalog_default} ModelName={model_default}"
 
 
 def main() -> None:
@@ -798,7 +882,7 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        write_manifest(rows, qs.jmeter / "query-manifest.csv")
+        write_manifest(rows, qs.jmeter / "query-manifest.csv", tagged=len(targets_of(rows)) > 1)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     # Every relative path baked into the .jmx must be relative to wherever
@@ -820,23 +904,40 @@ def main() -> None:
     pacing = f"{_think_time_label(think_min, think_max)} before each query"
     if args.ramp_up == "threads" and args.mode != "inline":
         args.ramp_up = args.threads  # only inline plans carry NumberOfThreads as a variable
+    tagged = args.reuse_selection is None and len(targets_of(rows)) > 1
     if args.mode == "inline":
         queries = load_recorded_envelopes(qs.converted)
-        catalog_default = args.catalog_default or _env.os.environ.get("ATSCALE_SCHEMA", "")
-        model_default = args.model_default or _env.os.environ.get("ATSCALE_TABLE", "") or next((q["source_model"] for q in queries if q["source_model"]), "")
-        if not catalog_default or not model_default:
-            sys.exit("inline mode needs --catalog-default/--model-default (or ATSCALE_SCHEMA/ATSCALE_TABLE in config/.env)")
+        targets = targets_of(queries)
+        if len(targets) > 1:
+            if args.catalog_default or args.model_default:
+                print("NOTE: the set has several targets: --catalog-default/--model-default are ignored. "
+                      "Each target gets its own CatalogName_N/ModelName_N defaults from the converted queries.", file=sys.stderr)
+            catalog_default = model_default = ""
+        else:
+            # Defaults: the options, else config/.env, else the converted
+            # queries' own catalog and model. ATSCALE_TABLE counts only when it
+            # names one model ("catalog/model" -> its model part).
+            set_catalog = targets[0][0] if targets else ""
+            catalog_default = args.catalog_default or _env.os.environ.get("ATSCALE_SCHEMA", "") or set_catalog
+            model_default = (args.model_default or _env.single_model(_env.os.environ.get("ATSCALE_TABLE", ""))
+                             or next((q["source_model"] for q in queries if q["source_model"]), ""))
+            if not catalog_default or not model_default:
+                sys.exit("inline mode needs --catalog-default/--model-default (or ATSCALE_SCHEMA/ATSCALE_TABLE in config/.env)")
         if args.all_stages:
             generate_all_stages(queries, qs, args.stages_csv or LOADTEST_STAGES_CSV, catalog_default=catalog_default,
-                                model_default=model_default, label_default=args.label_default)
+                                model_default=model_default, label_default=args.label_default, targets=targets)
             return
         args.out.write_text(render_jmx_inline(
             queries, stage_id=args.stage_id, threads=args.threads, cycles=args.cycles, ramp_up_sec=args.ramp_up,
             think_min=think_min, think_max=think_max, catalog_default=catalog_default, model_default=model_default, label_default=args.label_default,
+            targets=targets,
         ))
         ramp_desc = "1s per user (follows NumberOfThreads)" if args.ramp_up == "threads" else f"{args.ramp_up}s"
-        print(f"{len(queries)} queries inline, one sampler each; defaults NumberOfThreads={args.threads} NumberOfLoops={args.cycles} ramp-up {ramp_desc} CatalogName={catalog_default} ModelName={model_default}; {pacing} -> {args.out}")
-        print("Override at run time with -JNumberOfThreads=.. -JCatalogName=.. -JModelName=.. (run-test.sh/.bat pass CatalogName/ModelName from config/.env) or edit User Defined Variables in the JMeter GUI.")
+        print(f"{len(queries)} queries inline, one sampler each; defaults NumberOfThreads={args.threads} NumberOfLoops={args.cycles} ramp-up {ramp_desc} {_defaults_desc(catalog_default, model_default, targets)}; {pacing} -> {args.out}")
+        if len(targets) > 1:
+            print("Override at run time with -JNumberOfThreads=.. -JCatalogName_N=.. -JModelName_N=.. (e.g. in JMETER_ARGS) or edit User Defined Variables in the JMeter GUI.")
+        else:
+            print("Override at run time with -JNumberOfThreads=.. -JCatalogName=.. -JModelName=.. (run-test.sh/.bat pass CatalogName/ModelName from config/.env) or edit User Defined Variables in the JMeter GUI.")
         return
     if args.mode == "loopcount":
         # A dedicated per-stage-id file, not the shared query-selection.csv --
@@ -852,20 +953,20 @@ def main() -> None:
                 loopcount_csv.write_bytes(args.reuse_selection.read_bytes())
             print(f"reusing {len(rows)} selection row(s) from {args.reuse_selection} -> {loopcount_csv}")
         else:
-            write_selection_csv(rows, args.seed, loopcount_csv)
+            write_selection_csv(rows, args.seed, loopcount_csv, tagged)
         args.out.write_text(
             render_jmx_loopcount(
                 args.threads, args.loops, args.ramp_up, args.stage_id,
                 csv_filename=_relpath(loopcount_csv, out_dir),
                 recorded_dir_rel=recorded_dir_rel,
-                think_min=think_min, think_max=think_max,
+                think_min=think_min, think_max=think_max, tagged=tagged,
             )
         )
         print(f"{args.threads} users x {args.loops} queries ({args.threads * args.loops} total), {pacing} -> {args.out}")
         print(f'Reminder: build-report.py needs a --stages-csv with a "{args.stage_id}" row to report on this run.')
     elif args.mode == "all-queries":
         all_queries_csv = qs.jmeter / f"query-selection-all-{args.stage_id}.csv"
-        n = write_all_queries_csv(rows, all_queries_csv)
+        n = write_all_queries_csv(rows, all_queries_csv, tagged)
         args.out.write_text(
             render_jmx_loopcount(
                 args.threads, n, args.ramp_up, args.stage_id,
@@ -873,7 +974,7 @@ def main() -> None:
                 share_mode="shareMode.thread",
                 recorded_dir_rel=recorded_dir_rel,
                 think_min=think_min, think_max=think_max,
-                cycles=args.cycles,
+                cycles=args.cycles, tagged=tagged,
             )
         )
         cyc = f" x {args.cycles} cycles" if args.cycles > 1 else ""
@@ -881,9 +982,9 @@ def main() -> None:
         print(f'Reminder: build-report.py needs a --stages-csv with a "{args.stage_id}" row to report on this run.')
     else:
         selection_csv = qs.jmeter / "query-selection.csv"
-        write_selection_csv(rows, args.seed, selection_csv)
+        write_selection_csv(rows, args.seed, selection_csv, tagged)
         stages = load_stages(args.stages_csv or STAGES_CSV)
-        args.out.write_text(render_jmx(stages, recorded_dir_rel, _relpath(selection_csv, out_dir)))
+        args.out.write_text(render_jmx(stages, recorded_dir_rel, _relpath(selection_csv, out_dir), tagged))
         print(f"{len(stages)} stage(s) -> {args.out}")
 
 

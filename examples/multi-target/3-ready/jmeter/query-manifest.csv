@@ -1,0 +1,4 @@
+filename,weight,model,source_client,catalog
+20261217T071541Z_4d5e6f01.xml,3,internet_sales,example,Sales Insights - main
+20261217T071541Z_4d5e6f02.xml,2,internet_sales,example,Sales Insights - main
+20261217T071541Z_4d5e6f03.xml,1,TPC-DS Benchmark Model,example,tpcds_benchmark_main

@@ -20,11 +20,9 @@ cd /d "%~dp0..\..\.."
 
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('XMLA_ENDPOINT',''))"') do set "XMLA_ENDPOINT=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_SCHEMA',''))"') do set "ATSCALE_SCHEMA=%%i"
-for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_TABLE',''))"') do set "ATSCALE_TABLE=%%i"
+for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.single_model(_env.os.environ.get('ATSCALE_TABLE','')))"') do set "ATSCALE_TABLE=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('QUERY_SET',''))"') do set "QUERY_SET=%%i"
 set "EXTRA="
-if not "%ATSCALE_SCHEMA%"=="" set "EXTRA=%EXTRA% -JCatalogName="%ATSCALE_SCHEMA%""
-if not "%ATSCALE_TABLE%"=="" set "EXTRA=%EXTRA% -JModelName="%ATSCALE_TABLE%""
 
 set "JMX=%~1"
 if "%JMX%"=="" set "JMX=queries\3-ready\jmeter\%QUERY_SET%\loadtest-10u-allqueries.jmx"
@@ -32,6 +30,15 @@ if not exist "%JMX%" (
   echo No test plan at %JMX%
   exit /b 1
 )
+
+rem One-target plans use ${CatalogName}/${ModelName}: pass ATSCALE_SCHEMA and
+rem ATSCALE_TABLE from config\.env. Multi-target plans use CatalogName_N/
+rem ModelName_N with defaults from the query set; they get nothing here.
+set "TARGET_ARGS="
+findstr /l /c:"${CatalogName}" "%JMX%" >nul || goto target_done
+if not "%ATSCALE_SCHEMA%"=="" set "TARGET_ARGS= -JCatalogName="%ATSCALE_SCHEMA%""
+if not "%ATSCALE_TABLE%"=="" set "TARGET_ARGS=%TARGET_ARGS% -JModelName="%ATSCALE_TABLE%""
+:target_done
 
 set "HAS_XMLA=0"
 set "HAS_SQL=0"
@@ -59,7 +66,7 @@ if not exist "%JMETER_CMD%" (
 set "JAVA_HOME=%~dp0..\..\..\vendor\jre-windows-x64"
 set "PATH=%JAVA_HOME%\bin;%PATH%"
 
-echo Opening %JMX% in the JMeter GUI with CatalogName=%ATSCALE_SCHEMA% ModelName=%ATSCALE_TABLE% (from config\.env)
+if not defined TARGET_ARGS (echo Opening %JMX% in the JMeter GUI with the plan's own catalog/model defaults) else (echo Opening %JMX% in the JMeter GUI with CatalogName=%ATSCALE_SCHEMA% ModelName=%ATSCALE_TABLE% ^(from config\.env^))
 echo Inspect / single-thread only. Do not save the plan from the GUI.
 echo This window stays open while the JMeter GUI runs; close JMeter to get the prompt back.
 
@@ -68,5 +75,5 @@ rem .bat path + quoted args through a fresh cmd and fails with "The filename,
 rem directory name, or volume label syntax is incorrect" / "Not enough memory
 rem resources are available to process this command" (seen 2026-09-22 on
 rem Windows). Same invocation shape as run-test.bat, which works.
-call "%JMETER_CMD%" -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%EXTRA% -Jsample_variables=atscale_query_id
+call "%JMETER_CMD%" -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%TARGET_ARGS%%EXTRA% -Jsample_variables=atscale_query_id
 if not "%SQL_PROPS%"=="" del /q "%SQL_PROPS%"

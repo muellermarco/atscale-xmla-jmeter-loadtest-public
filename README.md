@@ -19,6 +19,7 @@ AtScale provides this repository as sample code, as is, without warranty or supp
 - [Install](#install)
 - [Configure the connection](#configure-the-connection)
 - [Export the queries](#export-the-queries)
+- [Test several models in one run](#test-several-models-in-one-run)
 - [Run a test](#run-a-test)
 - [Read the results](#read-the-results)
 - [Query file format](#query-file-format)
@@ -142,8 +143,8 @@ On Windows, with your own Java and JMeter:
 | `SQL_ENDPOINT` | Run (SQL) | `jdbc:postgresql://<your-atscale-host>:15432/atscale_catalogs`, see [Set up the SQL connection](#set-up-the-sql-connection) |
 | `SQL_USER` | Run (SQL) | The AtScale user the SQL queries run as |
 | `SQL_PAT` | Run (SQL) | The access token of `SQL_USER`, used as the password |
-| `ATSCALE_SCHEMA` | Convert, run | The catalog name that contains the model |
-| `ATSCALE_TABLE` | Export, run | The model name |
+| `ATSCALE_SCHEMA` | Convert, run | The catalog name that contains the model. Not used for a set with several catalogs |
+| `ATSCALE_TABLE` | Export, run | The model name, or a comma list of models, see [Test several models in one run](#test-several-models-in-one-run) |
 | `ATSCALE_MODEL_LABEL` | Export (optional) | The model label, if the query log shows the label and not the name |
 | `QUERY_SET` | All steps | The query set you work on |
 | `ATSCALE_CATALOG_ID`, `ATSCALE_MODEL_ID` | Export, diagnostics (optional) | Catalog and model GUIDs to filter the query log. Empty means no id filter |
@@ -187,7 +188,7 @@ Use the catalog name, not the GUID, in `ATSCALE_SCHEMA`. XMLA knows catalogs by 
 
 ## Export the queries
 
-`scripts/1-setup/export-queries.py` builds the query set from the AtScale query log. It keeps the successful user queries of one model in a time window, takes the inbound MDX, DAX and SQL text, groups identical statements, and sets `weight` to the number of times each statement ran.
+`scripts/1-setup/export-queries.py` builds the query set from the AtScale query log. It keeps the successful user queries of one or more models in a time window, takes the inbound MDX, DAX and SQL text, groups identical statements, and sets `weight` to the number of times each statement ran.
 
 The script recognises inbound SQL by the language in the query log, or by a statement that starts with `SELECT` or `WITH` and has no MDX keywords. It drops the catalog lookups that BI tools send over the PostgreSQL wire protocol (`pg_catalog`, `information_schema`, `SET`, `SHOW`), because they do not read the model.
 
@@ -204,7 +205,7 @@ The public query APIs log only the outbound SQL, not the inbound query text. The
    ```
    Windows: `python scripts\1-setup\export-queries.py --days 7`
 
-   Result: a new query set `<model>_<YYYYMMDD>` with `queries/1-extracted/<set>/export.json`, `set.json` and a summary of statements, languages and weights.
+   Result: a new query set `<model>_<YYYYMMDD>` with `queries/1-extracted/<set>/export.json`, `set.json` and a summary of statements, languages and weights. An export with several models is called `multi_<YYYYMMDD>`.
 7. Open `export.json` and remove one-off exploration, `DRILLTHROUGH` queries and test traffic.
 8. In `config/.env`, set `QUERY_SET` to the set name.
 9. Continue with step 0 in [Run a test](#run-a-test).
@@ -213,6 +214,7 @@ Useful options:
 
 | Option | Effect |
 |---|---|
+| `--model <list>` | Models to export, instead of `ATSCALE_TABLE`. See [Test several models in one run](#test-several-models-in-one-run) |
 | `--set <name>` | Choose the set name |
 | `--replace` | Overwrite a set that already has an export |
 | `--start`, `--end` | Fixed window, ISO time in UTC |
@@ -244,6 +246,50 @@ Caution: do not click `Regenerate`. AtScale uses this secret. A new secret can s
 
 ![Keycloak admin console, client atscale-engine, Credentials tab: the copy icon next to Client Secret](docs/img/keycloak-atscale-engine-secret.png)
 
+## Test several models in one run
+
+One query set can hold the queries of several models in several catalogs, for example the models behind all the dashboards of one department. Each query then runs against the catalog and model it was logged under, and the report shows the results per catalog and model.
+
+A model name alone can be ambiguous: the same model often exists in several catalogs, for example one per Git branch or per data platform. Name the catalog too when you want only one of them.
+
+1. In `config/.env`, set `ATSCALE_TABLE` to a comma list. Each entry is `<model>` (that model in every catalog) or `<catalog>/<model>` (that model in one catalog):
+   ```
+   ATSCALE_TABLE=internet_sales_catalog_main/internet_sales,TPC-DS Benchmark Model
+   ```
+   You can also pass the list with `--model "..."`. Names are compared without case.
+2. Run the export as in [Export the queries](#export-the-queries).
+
+   Result: the set `multi_<YYYYMMDD>`. The summary lists each catalog and model with its number of statements. Each record has `catalogName` and `modelName`.
+3. If the summary shows a warning about dropped records, check the catalog GUIDs it names. The script drops records of catalogs that `GET /v1/catalogs` does not list, because their catalog was deleted or the token cannot see it. An export of one plain model name keeps these records, as before, and convert gives them `ATSCALE_SCHEMA`.
+4. Convert and generate as for one model (steps 0 and 1 of [Run a test](#run-a-test)).
+
+   Result: each request has its own catalog. Each plan has one variable pair per target, `CatalogName_1` and `ModelName_1`, `CatalogName_2` and `ModelName_2`, and so on. The description of each variable names its target.
+5. Run the plan as usual.
+6. Open the report. `summary-report.md` has a "Per-target breakdown" table, and the executive summary lists each catalog and model under "Model coverage".
+
+What changes for a set with several targets:
+
+| Item | One target | Several targets |
+|---|---|---|
+| Catalog in the requests | `ATSCALE_SCHEMA` | `catalogName` of each record |
+| Plan variables | `CatalogName`, `ModelName` | `CatalogName_N`, `ModelName_N`, numbered in sorted catalog and model order |
+| Values the run scripts pass | `ATSCALE_SCHEMA`, `ATSCALE_TABLE` | None: the plan keeps the logged names |
+| `ATSCALE_CATALOG_ID`, `ATSCALE_MODEL_ID`, `ATSCALE_MODEL_LABEL` | Used | Ignored by the export, with a warning |
+
+To run one target against another catalog, for example a development branch, override its variable at run time:
+
+```bash
+JMETER_ARGS="-JCatalogName_2=tpcds_benchmark_dev" scripts/4-run/mac/run-test.sh queries/3-ready/jmeter/<set>/loadtest-10u-allqueries.jmx
+```
+
+Windows: `set JMETER_ARGS=-JCatalogName_2=tpcds_benchmark_dev`, then run `run-test.bat`.
+
+To make the change permanent in the requests, convert with `--xmla-catalog <source>=<copy>` or `--model-override <source>=<copy>`. A plain `--xmla-catalog <name>` or `--model-override <name>` would send every target to the same catalog or model, so the script refuses it for a set with several targets.
+
+Without `GET /v1/catalogs` (for example, an API token without access), the export cannot read catalog names. It then still works for one catalog, and convert uses `ATSCALE_SCHEMA`. A `<catalog>/<model>` entry needs the catalog names, so the export stops with an error.
+
+`examples/multi-target/` shows a set with two catalogs: the export, the 10-user plan, the manifest and the Postman collection.
+
 ## Run a test
 
 macOS and Linux commands come first. The Windows commands use `python` instead of `python3` and backslashes in paths.
@@ -254,7 +300,7 @@ Caution: a load test sends many queries to your data warehouse. Each query that 
 
 This step turns the export of one query set into one request file and one `.meta.json` file per query, in `queries/2-converted/<set>/`. An MDX or DAX query becomes an XMLA `Execute` request (an `.xml` file). A SQL query becomes a `.sql` file with the statement as it is.
 
-1. Check that `ATSCALE_SCHEMA` in `config/.env` names the catalog that contains the model. Every request gets this catalog.
+1. Check that `ATSCALE_SCHEMA` in `config/.env` names the catalog that contains the model. For a set with one catalog, every request gets this catalog. If it differs from the catalog the queries were logged on, the script warns. Empty `ATSCALE_SCHEMA` to use the logged catalog.
 2. Run the conversion:
    ```bash
    python3 scripts/2-convert/convert-queries.py from-json --source atscale-query-log --replace
@@ -264,6 +310,8 @@ This step turns the export of one query set into one request file and one `.meta
    Result: one `.xml` or `.sql` file and one `.meta.json` file per query in `queries/2-converted/<set>/`.
 
 Without file names, the script reads every export in `queries/1-extracted/<set>/`. For a CSV export, use `from-csv`. If the folder already has requests, the script stops: `--replace` empties it first, `--append` adds to it. To replay the set on a copy of the model with another name, add `--model-override <model-name>` (see [Query file format](#query-file-format)).
+
+A set with several catalogs ignores `ATSCALE_SCHEMA`: each request gets the catalog its query was logged under. See [Test several models in one run](#test-several-models-in-one-run).
 
 ### Step 1: Generate the JMeter plans
 
@@ -484,6 +532,7 @@ If you do not use the export script, deliver the queries as a JSON or CSV file w
 | `catalogId` | yes | Catalog GUID. Stored in `.meta.json` only, not sent to XMLA |
 | `modelId` | yes | Model GUID. Stored in `.meta.json` only |
 | `modelName` | yes | Model name |
+| `catalogName` | no | Catalog name, as XMLA knows it. Required when the file has queries of more than one catalog. `export-queries.py` fills it in |
 | `weight` | yes | How often the query ran, integer of 1 or more. Only the smoke test uses it. The load plans run every query once per user |
 | `queryKind` | no | Free label, for example `InboundSemanticMdx` |
 | `source` | no | Free note on where the query came from |
@@ -495,7 +544,7 @@ python3 scripts/2-convert/convert-queries.py from-json --source customer-file
 python3 scripts/2-convert/convert-queries.py from-csv --source customer-file
 ```
 
-The catalog of every request comes from `ATSCALE_SCHEMA` in `config/.env` (or `--xmla-catalog`), not from `catalogId`. The model name comes from the statement: MDX has it in `FROM [<model>]`, SQL in `"<catalog>"."<model>"`, and for DAX the script puts `modelName` into the `<Cube>` property. To replay the set on a copy of the model with another name, add `--model-override <model-name>`. The script then changes the model name in all three languages and keeps the original name in `.meta.json`. It does not rename dimensions or measures, so a query that uses objects the copy does not have fails at run time.
+For a file with one catalog, the catalog of every request comes from `ATSCALE_SCHEMA` in `config/.env` (or `--xmla-catalog`), else from `catalogName`. It never comes from `catalogId`. For a file with several catalogs, each request gets its own `catalogName`. The model name comes from the statement: MDX has it in `FROM [<model>]`, SQL in `"<catalog>"."<model>"`, and for DAX the script puts `modelName` into the `<Cube>` property. To replay the set on a copy of the model with another name, add `--model-override <model-name>`. The script then changes the model name in all three languages and keeps the original name in `.meta.json`. It does not rename dimensions or measures, so a query that uses objects the copy does not have fails at run time. In a set with several models, give `--model-override <source>=<copy>` once per model to retarget, and `--xmla-catalog <source>=<copy>` once per catalog.
 
 The query files, the converted requests, the plans and the Postman collection can contain real filter values from your production data. This repository's `.gitignore` keeps them out of git. In your private copy, commit them only if your data policy allows it.
 
@@ -510,7 +559,7 @@ The query files, the converted requests, the plans and the Postman collection ca
    Result: `queries/3-ready/postman/<set>/<set>.postman_collection.json`.
 2. In Postman, import the collection (`File` > `Import`).
 3. Import `queries/3-ready/postman/atscale-xmla.postman_environment.json.example` as an environment.
-4. In the environment, set `XMLA_ENDPOINT`, `CatalogName` (the value of `ATSCALE_SCHEMA`) and `ModelName` (the value of `ATSCALE_TABLE`).
+4. In the environment, set `XMLA_ENDPOINT`, `CatalogName` (the value of `ATSCALE_SCHEMA`) and `ModelName` (the value of `ATSCALE_TABLE`). A collection from a multi-target plan has `CatalogName_1`, `ModelName_1`, `CatalogName_2` and so on instead, with the logged catalogs and models as values. Postman puts these values into the XML body as they are, so type `&` as `&amp;` and `<` as `&lt;` if a name contains them. The JMeter plans escape them for you.
 5. Send single requests, or run the collection with the Collection Runner.
 
 With newman on the command line (add `--insecure` if the certificate is not trusted by Node.js):
@@ -539,7 +588,7 @@ You do not need this section for a normal run.
 
 Each plan has one HTTP request per query, with the XMLA request inside the `.jmx` file. Each request checks for HTTP 200 and no SOAP fault, and reads the AtScale query id from the SOAP header of the response. The plan uses a standard JMeter `ThreadGroup`, so it runs on any machine without extra files or plugins.
 
-Catalog, model, user count and loop count are JMeter properties. Change them with `-JCatalogName`, `-JModelName`, `-JNumberOfThreads` and `-JNumberOfLoops`, or in `User Defined Variables` in the GUI. The run scripts pass catalog and model from `config/.env`. The ramp-up follows the user count, one second per user.
+Catalog, model, user count and loop count are JMeter properties. Change them with `-JCatalogName`, `-JModelName`, `-JNumberOfThreads` and `-JNumberOfLoops`, or in `User Defined Variables` in the GUI. The run scripts pass catalog and model from `config/.env`. A plan with several targets has one pair per target instead (`CatalogName_1`, `ModelName_1`, ...), and the run scripts leave those pairs at the plan's defaults. The ramp-up follows the user count, one second per user.
 
 The stage id is part of the thread group name. The report uses it to find the matching row in `config/stages/stages-loadtest-allqueries.csv`.
 
@@ -608,6 +657,7 @@ scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-
 scripts/lib/                     shared .env and query set helpers, sql_properties.py (SQL settings for JMeter)
 scripts/new-customer-repo.sh     creates your private copy on GitHub
 examples/                        example input and output of each step (see examples/README.md)
+tests/                           unit tests: python3 -m unittest discover -s tests
 vendor/                          Java and JMeter for Windows, PostgreSQL JDBC driver for every OS (see vendor/README.md)
 results/                         the latest run (not committed)
 results-archive/                 one folder per run (not committed in this repository)

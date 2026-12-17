@@ -16,16 +16,16 @@ cd /d "%~dp0..\..\.."
 
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('XMLA_ENDPOINT',''))"') do set "XMLA_ENDPOINT=%%i"
 
-rem CatalogName/ModelName only matter to inline-mode plans (${CatalogName}/
-rem ${ModelName} in the envelope); other plans ignore them. Skipped if empty
-rem so the plan's own defaults apply.
+rem CatalogName/ModelName only matter to one-target inline-mode plans
+rem (${CatalogName}/${ModelName} in the envelope); other plans ignore them.
+rem Skipped if empty so the plan's own defaults apply. See TARGET_ARGS below.
+rem Multi-target plans: override CatalogName_N/ModelName_N in JMETER_ARGS,
+rem e.g. set JMETER_ARGS=-JCatalogName_2=my_catalog_dev
 set "EXTRA="
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_SCHEMA',''))"') do set "ATSCALE_SCHEMA=%%i"
-for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('ATSCALE_TABLE',''))"') do set "ATSCALE_TABLE=%%i"
+for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.single_model(_env.os.environ.get('ATSCALE_TABLE','')))"') do set "ATSCALE_TABLE=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('QUERY_SET',''))"') do set "QUERY_SET=%%i"
 for /f "delims=" %%i in ('python -c "import sys; sys.path.insert(0,'scripts/lib'); import _env; _env.load_env(); print(_env.os.environ.get('SQL_ENDPOINT','').split('?')[0])"') do set "SQL_ENDPOINT=%%i"
-if not "%ATSCALE_SCHEMA%"=="" set "EXTRA=%EXTRA% -JCatalogName="%ATSCALE_SCHEMA%""
-if not "%ATSCALE_TABLE%"=="" set "EXTRA=%EXTRA% -JModelName="%ATSCALE_TABLE%""
 
 rem Arguments after the plan, in any order:
 rem   a number  overrides the plan's default ramp-up (1s/user). The
@@ -74,6 +74,15 @@ if not exist "%JMX%" (
   exit /b 1
 )
 
+rem One-target plans use ${CatalogName}/${ModelName}: pass ATSCALE_SCHEMA and
+rem ATSCALE_TABLE from config\.env. Multi-target plans use CatalogName_N/
+rem ModelName_N with defaults from the query set; they get nothing here.
+set "TARGET_ARGS="
+findstr /l /c:"${CatalogName}" "%JMX%" >nul || goto target_done
+if not "%ATSCALE_SCHEMA%"=="" set "TARGET_ARGS= -JCatalogName="%ATSCALE_SCHEMA%""
+if not "%ATSCALE_TABLE%"=="" set "TARGET_ARGS=%TARGET_ARGS% -JModelName="%ATSCALE_TABLE%""
+:target_done
+
 rem Each endpoint is needed only when the plan has requests for it.
 set "HAS_XMLA=0"
 set "HAS_SQL=0"
@@ -121,7 +130,7 @@ if exist results\jmeter-dashboard rmdir /s /q results\jmeter-dashboard
 for /f "delims=" %%i in ('python -c "import time; print(time.strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', time.gmtime()))"') do set "START=%%i"
 
 rem No URL column in results.jtl: the XMLA URL carries the access token.
-call "%JMETER_CMD%" -n -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%EXTRA% -Jsample_variables=atscale_query_id -Jjmeter.save.saveservice.url=false -l results\results.jtl -e -o results\jmeter-dashboard\
+call "%JMETER_CMD%" -n -t "%JMX%" -JXMLA_ENDPOINT="%XMLA_ENDPOINT%"%TARGET_ARGS%%EXTRA% -Jsample_variables=atscale_query_id -Jjmeter.save.saveservice.url=false -l results\results.jtl -e -o results\jmeter-dashboard\
 if not "%SQL_PROPS%"=="" del /q "%SQL_PROPS%"
 rem A failed SQL session setting is only a WARN line in jmeter.log: say so here.
 if "%HAS_SQL%"=="1" findstr /c:"SQL Problem in SQL session" jmeter.log >nul 2>&1 && echo WARNING: SQL session settings failed, see jmeter.log. The cache mode "%CACHE_MODE%" may not have reached the SQL queries.

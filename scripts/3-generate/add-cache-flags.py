@@ -71,7 +71,9 @@ FLAGS = (
 # (variable, SQL session setting) for the JDBC samplers; see the module docstring.
 SQL_SETTINGS = (("QueryCacheFlag", "use_local_cache"), ("GenerateAggregatesFlag", "create_aggregates"))
 JDBC_SAMPLER_TREE = re.compile(r"(</JDBCSampler>\r?\n( *)<hashTree>\r?\n)")
-CATALOG_LINE = re.compile(r"^( *)(&lt;Catalog&gt;\$\{CatalogName\}&lt;/Catalog&gt;)(&#xd;)?(\r?\n)", re.M)
+# ${CatalogName} in one-target plans, ${__escapeXml(${CatalogName_N})} in
+# multi-target plans (see generate-jmx.py _inline_envelope).
+CATALOG_LINE = re.compile(r"^( *)(&lt;Catalog&gt;\$\{(?:CatalogName|__escapeXml\(\$\{CatalogName_\d+\}\))\}&lt;/Catalog&gt;)(&#xd;)?(\r?\n)", re.M)
 
 
 def _bool(value: str) -> str:
@@ -151,7 +153,7 @@ def add_properties(text: str) -> str:
 
     text, count = CATALOG_LINE.subn(_insert, text)
     if count == 0:
-        sys.exit("No <Catalog>${CatalogName}</Catalog> line found in the request bodies.")
+        sys.exit("No <Catalog>${CatalogName}</Catalog> (or ${CatalogName_N}) line found in the request bodies.")
     return text
 
 

@@ -150,6 +150,16 @@ def headline_numbers(results_dir: Path) -> dict:
     return out
 
 
+def run_targets(results_dir: Path) -> dict:
+    """catalog/model of a one-target run (from config/.env, as before), or the
+    per-target rows build-report.py found in a multi-target run."""
+    targets = (read_json(results_dir / "summary.json").get("meta") or {}).get("targets")
+    if targets:
+        return {"targets": [{k: t.get(k) for k in ("catalog", "model", "samples", "errors", "p95", "cache_hit_rate")}
+                            for t in targets]}
+    return {"catalog": _env.os.environ.get("ATSCALE_SCHEMA", ""), "model": _env.os.environ.get("ATSCALE_TABLE", "")}
+
+
 def run_name(plan_path: Path | None) -> str:
     """<set>_<plan> for a plan in queries/3-ready/jmeter/<set>/, else <plan>.
     Without the set, runs of the same plan from two sets get the same name."""
@@ -289,8 +299,7 @@ def main() -> int:
             "stages_csv": str(stages_csv.relative_to(REPO_ROOT)) if stages_csv.is_relative_to(REPO_ROOT) else str(stages_csv),
             "run_window": {"start": window.get("start"), "end": window.get("end")},
             "xmla_host": redact_endpoint(window.get("xmla_endpoint", "")),
-            "catalog": _env.os.environ.get("ATSCALE_SCHEMA", ""),
-            "model": _env.os.environ.get("ATSCALE_TABLE", ""),
+            **run_targets(RESULTS_DIR),
             "diagnostics": diagnostics,
             "report": "built" if report_ok else "failed",
             "headline": numbers,

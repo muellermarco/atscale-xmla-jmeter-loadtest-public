@@ -6,6 +6,8 @@ A variable already set in the environment wins over config/.env.
 The shell scripts load config/.env through this module, because the shell
 itself cannot read an unquoted value with spaces:
     eval "$(python3 scripts/lib/_env.py --shell)"
+They read the one model to pass as -JModelName with:
+    python3 scripts/lib/_env.py --single-model
 """
 import os
 import shlex
@@ -44,6 +46,17 @@ def shell_exports(env_path: Path | None = None) -> str:
     return "".join(f"export {k}={shlex.quote(os.environ[k])}\n" for k in keys)
 
 
+def single_model(value: str | None) -> str:
+    """The model name of an ATSCALE_TABLE value that names one model:
+    'm' -> 'm', 'catalog/m' -> 'm'. '' for a comma list or an empty value,
+    because several models have no single -JModelName."""
+    entries = [e.strip() for e in (value or "").split(",") if e.strip()]
+    if len(entries) != 1:
+        return ""
+    _catalog, sep, model = entries[0].partition("/")
+    return (model if sep else entries[0]).strip()
+
+
 def require(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
@@ -74,6 +87,10 @@ def auth_header() -> dict:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--shell"]:
-        sys.exit("usage: python3 scripts/lib/_env.py --shell")
-    sys.stdout.write(shell_exports())
+    if sys.argv[1:] == ["--shell"]:
+        sys.stdout.write(shell_exports())
+    elif sys.argv[1:] == ["--single-model"]:
+        load_env()
+        print(single_model(os.environ.get("ATSCALE_TABLE", "")))
+    else:
+        sys.exit("usage: python3 scripts/lib/_env.py --shell | --single-model")

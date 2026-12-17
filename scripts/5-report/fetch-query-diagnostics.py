@@ -63,6 +63,7 @@ bulk fetch instead.
 import argparse
 import csv
 import json
+import re
 import ssl
 import sys
 import urllib.error
@@ -142,6 +143,19 @@ def known_query_ids_from_jtl(jtl_path: Path) -> set[str]:
             return set()
         ids = {row["atscale_query_id"].strip() for row in reader}
     return {i for i in ids if i and i != "NOTFOUND"}
+
+
+# Same label form build-report.py parses: "... - Catalog: <c> - Model: <m>[ - Threads: ..]".
+LABEL_TARGET = re.compile(r" - Catalog: (.*?) - Model: (.*?)(?: - Threads: .*)?$")
+
+
+def targets_in_jtl(jtl_path: Path) -> set[tuple[str, str]]:
+    """The (catalog, model) pairs the run's sampler labels name."""
+    if not jtl_path.exists():
+        return set()
+    with jtl_path.open(newline="") as f:
+        return {(m.group(1), m.group(2)) for row in csv.DictReader(f)
+                if (m := LABEL_TARGET.search(row.get("label") or ""))}
 
 
 def fetch_monitoring(api_base: str, headers: dict, start: str, end: str | None, max_inbound: int, include_query_text: bool, insecure: bool, timeout: float) -> list[dict]:
@@ -249,9 +263,18 @@ def main() -> None:
         if unmatched:
             print(f"{len(unmatched)} known query id(s) from {args.jtl} had no matching record (indexing lag? re-run in a few seconds, or raise --max-inbound-queries).", file=sys.stderr)
 
-    if model_id:
+    # The query-id filter above already keeps exactly this run's queries, of
+    # every catalog and model it ran (multi-target sets included). The single
+    # ATSCALE_MODEL_ID / ATSCALE_CATALOG_ID filters only narrow a time-window
+    # fetch, for runs whose results.jtl carries no query ids, and only when
+    # the run had one target: one id pair cannot describe several.
+    id_filters = not known_ids
+    if id_filters and (model_id or catalog_id) and len(targets_in_jtl(args.jtl)) > 1:
+        print("The run had several catalog/model targets: ATSCALE_MODEL_ID / ATSCALE_CATALOG_ID filters not applied.", file=sys.stderr)
+        id_filters = False
+    if model_id and id_filters:
         raw = [r for r in raw if r.get("modelId") == model_id]
-    if catalog_id:
+    if catalog_id and id_filters:
         raw = [r for r in raw if r.get("catalogId") == catalog_id]
 
     windows = stage_windows(_parse_ts(window["start"]), args.stages_csv)

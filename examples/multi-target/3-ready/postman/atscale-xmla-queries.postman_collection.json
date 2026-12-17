@@ -1,0 +1,218 @@
+{
+  "info": {
+    "_postman_id": "3c5af640-6f5c-558c-bf22-dca9ef18fe27",
+    "name": "AtScale XMLA - 3 load-test queries",
+    "description": "All queries from the AtScale XMLA load test (MDX + DAX), one request each, posted as XMLA Execute SOAP envelopes.\n\nSet the collection variables before running:\n- XMLA_ENDPOINT: https://<host>/engine/xmla/<xmla-token>\n- CatalogName_N / ModelName_N: catalog and model of target N; the defaults are the catalogs and models the queries were logged on (see each variable's description)\n\nRun the whole collection with the Collection Runner (or `newman run`) to fire all queries sequentially; each request asserts HTTP 200 and no SOAP Fault and logs the AtScale queryId to the console.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "MDX (2)",
+      "item": [
+        {
+          "name": "Q01 MDX 4d5e6f01",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.text() || \"\";",
+                  "pm.test(\"No SOAP Fault\", () => {",
+                  "    pm.expect(body).to.not.include(\"<soap:Fault\");",
+                  "    pm.expect(body).to.not.include(\":Fault>\");",
+                  "});",
+                  "const m = body.match(/queryId[^>]*>([^<]+)</);",
+                  "if (m) {",
+                  "    console.log(pm.info.requestName, \"queryId:\", m[1], \"elapsed ms:\", pm.response.responseTime);",
+                  "    pm.collectionVariables.set(\"LastQueryId\", m[1]);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "urn:schemas-microsoft-com:xml-analysis:Execute"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>SELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,\nNON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS\nFROM [{{ModelName_1}}]</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>{{CatalogName_1}}</Catalog>\n        <Format>Multidimensional</Format>\n        <AxisFormat>TupleFormat</AxisFormat>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{XMLA_ENDPOINT}}",
+              "host": [
+                "{{XMLA_ENDPOINT}}"
+              ]
+            },
+            "description": "MDX query replayed from the AtScale load test plan.\n\nStatement:\n\n```\nSELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,\nNON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS\nFROM [${ModelName_1}]\n```"
+          },
+          "response": []
+        },
+        {
+          "name": "Q03 MDX 4d5e6f03",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.text() || \"\";",
+                  "pm.test(\"No SOAP Fault\", () => {",
+                  "    pm.expect(body).to.not.include(\"<soap:Fault\");",
+                  "    pm.expect(body).to.not.include(\":Fault>\");",
+                  "});",
+                  "const m = body.match(/queryId[^>]*>([^<]+)</);",
+                  "if (m) {",
+                  "    console.log(pm.info.requestName, \"queryId:\", m[1], \"elapsed ms:\", pm.response.responseTime);",
+                  "    pm.collectionVariables.set(\"LastQueryId\", m[1]);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "urn:schemas-microsoft-com:xml-analysis:Execute"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>SELECT NON EMPTY {[Measures].[Store Sales Net Paid]} ON COLUMNS,\nNON EMPTY [Date Dimension].[Calendar].[Year].MEMBERS ON ROWS\nFROM [{{ModelName_2}}]</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>{{CatalogName_2}}</Catalog>\n        <Format>Multidimensional</Format>\n        <AxisFormat>TupleFormat</AxisFormat>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{XMLA_ENDPOINT}}",
+              "host": [
+                "{{XMLA_ENDPOINT}}"
+              ]
+            },
+            "description": "MDX query replayed from the AtScale load test plan.\n\nStatement:\n\n```\nSELECT NON EMPTY {[Measures].[Store Sales Net Paid]} ON COLUMNS,\nNON EMPTY [Date Dimension].[Calendar].[Year].MEMBERS ON ROWS\nFROM [${ModelName_2}]\n```"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "DAX (1)",
+      "item": [
+        {
+          "name": "Q02 DAX 4d5e6f02",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.text() || \"\";",
+                  "pm.test(\"No SOAP Fault\", () => {",
+                  "    pm.expect(body).to.not.include(\"<soap:Fault\");",
+                  "    pm.expect(body).to.not.include(\":Fault>\");",
+                  "});",
+                  "const m = body.match(/queryId[^>]*>([^<]+)</);",
+                  "if (m) {",
+                  "    console.log(pm.info.requestName, \"queryId:\", m[1], \"elapsed ms:\", pm.response.responseTime);",
+                  "    pm.collectionVariables.set(\"LastQueryId\", m[1]);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "urn:schemas-microsoft-com:xml-analysis:Execute"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>EVALUATE\nSUMMARIZECOLUMNS(\n  'Geography Dimension'[Country],\n  \"Sales Amount\", [Sales Amount]\n)</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>{{CatalogName_1}}</Catalog>\n        <Cube>{{ModelName_1}}</Cube>\n        <Format>Tabular</Format>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{XMLA_ENDPOINT}}",
+              "host": [
+                "{{XMLA_ENDPOINT}}"
+              ]
+            },
+            "description": "DAX query replayed from the AtScale load test plan.\n\nStatement:\n\n```\nEVALUATE\nSUMMARIZECOLUMNS(\n  'Geography Dimension'[Country],\n  \"Sales Amount\", [Sales Amount]\n)\n```"
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "XMLA_ENDPOINT",
+      "value": "https://<host>/engine/xmla/<token>",
+      "type": "string"
+    },
+    {
+      "key": "CatalogName_1",
+      "value": "Sales Insights - main",
+      "type": "string",
+      "description": "Target 1: XMLA Catalog for the queries logged on catalog 'Sales Insights - main', model 'internet_sales'"
+    },
+    {
+      "key": "ModelName_1",
+      "value": "internet_sales",
+      "type": "string",
+      "description": "Target 1: cube/model (MDX FROM [..] and DAX Cube) for the queries logged on catalog 'Sales Insights - main', model 'internet_sales'"
+    },
+    {
+      "key": "CatalogName_2",
+      "value": "tpcds_benchmark_main",
+      "type": "string",
+      "description": "Target 2: XMLA Catalog for the queries logged on catalog 'tpcds_benchmark_main', model 'TPC-DS Benchmark Model'"
+    },
+    {
+      "key": "ModelName_2",
+      "value": "TPC-DS Benchmark Model",
+      "type": "string",
+      "description": "Target 2: cube/model (MDX FROM [..] and DAX Cube) for the queries logged on catalog 'tpcds_benchmark_main', model 'TPC-DS Benchmark Model'"
+    },
+    {
+      "key": "LastQueryId",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

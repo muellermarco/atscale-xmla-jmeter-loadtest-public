@@ -78,9 +78,12 @@ START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # each sampler) as an extra column in results.jtl, so build-report.py can
 # join client samples to AtScale's query log by exact id instead of by
 # timestamp-bucketing into a stage window.
-# CatalogName/ModelName only matter to inline-mode plans (one sampler per
-# query with ${CatalogName}/${ModelName} in the envelope); other plans
-# ignore them. Empty values are skipped so the plan's own defaults apply.
+# CatalogName/ModelName only matter to one-target inline-mode plans (one
+# sampler per query with ${CatalogName}/${ModelName} in the envelope); other
+# plans ignore them. Multi-target plans use CatalogName_N/ModelName_N with
+# defaults from the query set: override those in JMETER_ARGS, e.g.
+# JMETER_ARGS="-JCatalogName_2=my_catalog_dev". Empty values are skipped so
+# the plan's own defaults apply.
 EXTRA=()
 [ -n "${XMLA_ENDPOINT:-}" ] && EXTRA+=(-JXMLA_ENDPOINT="$XMLA_ENDPOINT")
 SQL_PROPS=""
@@ -92,8 +95,12 @@ if [ "$HAS_SQL" = 1 ]; then
   python3 scripts/lib/sql_properties.py "$SQL_PROPS"
   EXTRA+=(-Juser.classpath="$PWD/$JDBC_JAR" -q "$SQL_PROPS")
 fi
-[ -n "${ATSCALE_SCHEMA:-}" ] && EXTRA+=(-JCatalogName="$ATSCALE_SCHEMA")
-[ -n "${ATSCALE_TABLE:-}" ] && EXTRA+=(-JModelName="$ATSCALE_TABLE")
+if grep -qF '${CatalogName}' "$JMX"; then
+  # The model part of ATSCALE_TABLE ("catalog/model" -> model); empty for a list.
+  RUN_MODEL="$(python3 scripts/lib/_env.py --single-model)"
+  [ -n "${ATSCALE_SCHEMA:-}" ] && EXTRA+=(-JCatalogName="$ATSCALE_SCHEMA")
+  [ -n "$RUN_MODEL" ] && EXTRA+=(-JModelName="$RUN_MODEL")
+fi
 [ -n "$RAMP_OVERRIDE" ] && EXTRA+=(-JRampUpSeconds="$RAMP_OVERRIDE")
 # Optional extra JMeter flags, e.g. JMETER_ARGS="-JNumberOfLoops=2"
 if [ -n "${JMETER_ARGS:-}" ]; then

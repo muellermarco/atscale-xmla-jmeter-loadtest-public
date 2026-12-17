@@ -1,0 +1,38 @@
+[
+  {
+    "id": "4d5e6f01-0000-4000-8000-000000000001",
+    "sql": "SELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,\nNON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS\nFROM [internet_sales]",
+    "language": "MDX",
+    "catalogId": "00000000-0000-0000-0000-00000000000a",
+    "catalogName": "Sales Insights - main",
+    "modelId": "00000000-0000-0000-0000-00000000000b",
+    "modelName": "internet_sales",
+    "weight": 3,
+    "queryKind": "InboundSemanticMdx",
+    "source": "example over the public Internet Sales sample model"
+  },
+  {
+    "id": "4d5e6f02-0000-4000-8000-000000000002",
+    "sql": "EVALUATE\nSUMMARIZECOLUMNS(\n  'Geography Dimension'[Country],\n  \"Sales Amount\", [Sales Amount]\n)",
+    "language": "DAX",
+    "catalogId": "00000000-0000-0000-0000-00000000000a",
+    "catalogName": "Sales Insights - main",
+    "modelId": "00000000-0000-0000-0000-00000000000b",
+    "modelName": "internet_sales",
+    "weight": 2,
+    "queryKind": "InboundSemanticDax",
+    "source": "example over the public Internet Sales sample model"
+  },
+  {
+    "id": "4d5e6f03-0000-4000-8000-000000000003",
+    "sql": "SELECT NON EMPTY {[Measures].[Store Sales Net Paid]} ON COLUMNS,\nNON EMPTY [Date Dimension].[Calendar].[Year].MEMBERS ON ROWS\nFROM [TPC-DS Benchmark Model]",
+    "language": "MDX",
+    "catalogId": "00000000-0000-0000-0000-00000000000c",
+    "catalogName": "tpcds_benchmark_main",
+    "modelId": "00000000-0000-0000-0000-00000000000d",
+    "modelName": "TPC-DS Benchmark Model",
+    "weight": 1,
+    "queryKind": "InboundSemanticMdx",
+    "source": "synthetic example over a TPC-DS benchmark model"
+  }
+]

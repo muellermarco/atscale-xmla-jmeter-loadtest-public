@@ -36,10 +36,17 @@ if grep -q '<JDBCSampler ' "$JMX"; then
   python3 scripts/lib/sql_properties.py "$SQL_PROPS"
   EXTRA+=(-Juser.classpath="$PWD/$JDBC_JAR" -q "$SQL_PROPS")
 fi
-[ -n "${ATSCALE_SCHEMA:-}" ] && EXTRA+=(-JCatalogName="$ATSCALE_SCHEMA")
-[ -n "${ATSCALE_TABLE:-}" ] && EXTRA+=(-JModelName="$ATSCALE_TABLE")
+# Multi-target plans (CatalogName_N/ModelName_N) keep their own defaults.
+TARGET_DESC="the plan's own catalog/model defaults"
+if grep -qF '${CatalogName}' "$JMX"; then
+  # The model part of ATSCALE_TABLE ("catalog/model" -> model); empty for a list.
+  RUN_MODEL="$(python3 scripts/lib/_env.py --single-model)"
+  [ -n "${ATSCALE_SCHEMA:-}" ] && EXTRA+=(-JCatalogName="$ATSCALE_SCHEMA")
+  [ -n "$RUN_MODEL" ] && EXTRA+=(-JModelName="$RUN_MODEL")
+  TARGET_DESC="CatalogName=${ATSCALE_SCHEMA:-<plan default>} ModelName=${RUN_MODEL:-<plan default>} (from config/.env)"
+fi
 
-echo "Opening $JMX in the JMeter GUI with CatalogName=${ATSCALE_SCHEMA:-<plan default>} ModelName=${ATSCALE_TABLE:-<plan default>} (from config/.env)"
+echo "Opening $JMX in the JMeter GUI with $TARGET_DESC"
 echo "Inspect / single-thread only. Do not save the plan from the GUI."
 # No exec: the EXIT trap must delete the SQL properties file after JMeter closes.
 jmeter -t "$JMX" ${EXTRA[@]+"${EXTRA[@]}"} -Jsample_variables=atscale_query_id

@@ -6,7 +6,11 @@ request that POSTs the same SOAP Execute envelope to {{XMLA_ENDPOINT}} with
 the same headers JMeter sends (Content-Type text/xml; SOAPAction Execute).
 JMeter's ${CatalogName}/${ModelName} placeholders become the Postman
 collection variables {{CatalogName}}/{{ModelName}}, so the catalog and model
-are set once on the collection and apply to all requests. Each request has a
+are set once on the collection and apply to all requests. A multi-target
+plan's numbered ${CatalogName_N}/${ModelName_N} pairs become
+{{CatalogName_N}}/{{ModelName_N}}, with the defaults the plan carries for
+each target (--catalog-default/--model-default apply to one-target plans
+only). Each request has a
 test script asserting HTTP 200, no <soap:Fault>, and logs the AtScale queryId
 from the SOAP header for cross-referencing the Query Monitor Data API.
 
@@ -64,12 +68,36 @@ def _short_name(testname: str) -> str:
 
 
 def _to_postman_vars(text: str) -> str:
-    return re.sub(r"\$\{(CatalogName|ModelName)\}", r"{{\1}}", text)
+    # Multi-target plans wrap the variable in __escapeXml; Postman has no such
+    # function, so a value with & or < must be typed XML-escaped there.
+    text = re.sub(r"\$\{__escapeXml\(\$\{((?:CatalogName|ModelName)_\d+)\}\)\}", r"{{\1}}", text)
+    return re.sub(r"\$\{((?:CatalogName|ModelName)(?:_\d+)?)\}", r"{{\1}}", text)
+
+
+TARGET_UDV = re.compile(r"^\$\{__P\(((?:CatalogName|ModelName)_(\d+)),(.*)\)\}$", re.S)
+
+
+def _target_defaults(jmx: Path) -> list[tuple[str, str, str]]:
+    """(variable, default, description) of a multi-target plan's numbered
+    CatalogName_N/ModelName_N variables, in target order; [] for a one-target plan."""
+    root = ET.parse(jmx).getroot()
+    found = []
+    for el in root.iter("elementProp"):
+        if el.get("elementType") != "Argument":
+            continue
+        props = {sp.get("name"): sp.text or "" for sp in el.findall("stringProp")}
+        m = TARGET_UDV.match(props.get("Argument.value", ""))
+        if m:
+            default = re.sub(r"\\(.)", r"\1", m.group(3))  # undo the plan's \, escapes
+            found.append((int(m.group(2)), m.group(1).startswith("Model"), m.group(1), default, props.get("Argument.desc", "")))
+    return [(name, default, desc) for _n, _is_model, name, default, desc in sorted(found)]
 
 
 def _statement(body: str) -> str:
+    """The statement for the request description, with a multi-target plan's
+    ${__escapeXml(${ModelName_N})} shown as ${ModelName_N}."""
     m = re.search(r"<Statement>(.*?)</Statement>", body, flags=re.S)
-    return m.group(1) if m else ""
+    return re.sub(r"\$\{__escapeXml\((\$\{\w+\})\)\}", r"\1", m.group(1)) if m else ""
 
 
 def build(jmx: Path, catalog_default: str, model_default: str, endpoint_default: str) -> dict:
@@ -99,6 +127,18 @@ def build(jmx: Path, catalog_default: str, model_default: str, endpoint_default:
         (items_dax if lang == "DAX" else items_mdx).append(item)
 
     total = len(items_mdx) + len(items_dax)
+    targets = _target_defaults(jmx)
+    if targets:
+        target_vars = [{"key": k, "value": v, "type": "string", "description": d} for k, v, d in targets]
+        vars_doc = ("- CatalogName_N / ModelName_N: catalog and model of target N; the defaults are the "
+                    "catalogs and models the queries were logged on (see each variable's description)\n\n")
+    else:
+        target_vars = [
+            {"key": "CatalogName", "value": catalog_default, "type": "string"},
+            {"key": "ModelName", "value": model_default, "type": "string"},
+        ]
+        vars_doc = ("- CatalogName: branch-qualified XMLA catalog name (e.g. AtScaleModels_main)\n"
+                    "- ModelName: cube/model the queries target (set to ATSCALE_TABLE)\n\n")
     collection = {
         "info": {
             "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "atscale-xmla-loadtest-postman")),
@@ -108,8 +148,7 @@ def build(jmx: Path, catalog_default: str, model_default: str, endpoint_default:
                 "posted as XMLA Execute SOAP envelopes.\n\n"
                 "Set the collection variables before running:\n"
                 "- XMLA_ENDPOINT: https://<host>/engine/xmla/<xmla-token>\n"
-                "- CatalogName: branch-qualified XMLA catalog name (e.g. AtScaleModels_main)\n"
-                "- ModelName: cube/model the queries target (set to ATSCALE_TABLE)\n\n"
+                + vars_doc +
                 "Run the whole collection with the Collection Runner (or `newman run`) to fire "
                 "all queries sequentially; each request asserts HTTP 200 and no SOAP Fault and "
                 "logs the AtScale queryId to the console."
@@ -122,8 +161,7 @@ def build(jmx: Path, catalog_default: str, model_default: str, endpoint_default:
         ],
         "variable": [
             {"key": "XMLA_ENDPOINT", "value": endpoint_default, "type": "string"},
-            {"key": "CatalogName", "value": catalog_default, "type": "string"},
-            {"key": "ModelName", "value": model_default, "type": "string"},
+            *target_vars,
             {"key": "LastQueryId", "value": "", "type": "string"},
         ],
     }
